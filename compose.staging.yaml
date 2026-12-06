@@ -1,0 +1,196 @@
+# ==============================================================================
+# AI Student Tutor — Local Staging Docker Compose Architecture
+# ==============================================================================
+# IMPORTANT ARCHITECTURAL & LIMITATION NOTICE:
+# 1. Single-instance API mode ONLY:
+#    Redis voice-session coordination, Redis provider health, Redis job
+#    coordination, Redis rate limiting, and S3/boto3 audio storage adapters
+#    are NOT implemented in this codebase yet.
+#    Therefore `api` MUST run with `UVICORN_WORKERS=1`, `VOICE_COORDINATOR_MODE=local`,
+#    `AUDIO_STORAGE_PROVIDER=local`, `JOB_COORDINATOR_MODE=local`,
+#    `PROVIDER_HEALTH_MODE=local`, and `TELEMETRY_SINK_MODE=local`.
+# 2. Optional PostgreSQL / Redis / S3 runtime drivers:
+#    `backend/Dockerfile` installs `backend/requirements.txt` (Step 2 pinned core).
+#    `postgres`, `redis`, and `minio` infrastructure services are modeled below;
+#    `redis` and `minio` are gated behind the `future-distributed` profile until
+#    their Python SDKs (`redis`, `boto3`) and distributed adapters are implemented.
+#    Running `api` against PostgreSQL also requires adding `asyncpg` in a later
+#    dependency step before container startup.
+# 3. No automatic destructive DB initialization or per-worker migrations:
+#    Use the explicit `migrations` profile (`docker compose --profile migrations run --rm migrate`)
+#    to execute additive migrations cleanly before starting `api`.
+# 4. Supply all credentials and TLS certs externally (never commit secrets).
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-ai_tutor_staging}
+      POSTGRES_USER: ${POSTGRES_USER:?Set POSTGRES_USER in staging environment}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in staging environment}
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-ai_tutor_staging}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - backend_net
+
+  # Explicit one-shot migration runner (never auto-runs inside API worker boot)
+  migrate:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    profiles: ["migrations"]
+    command: ["python", "-m", "backend.app.db.migrations.runner"]
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-staging}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in staging environment}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set ALLOWED_ORIGINS in staging environment}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL (postgresql+asyncpg://...) in staging environment}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in staging environment}
+      GNANI_API_KEY: ${GNANI_API_KEY:?Set GNANI_API_KEY in staging environment}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - backend_net
+
+  api:
+    build:
+      context: .
+      dockerfile: backend/Dockerfile
+    restart: unless-stopped
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-staging}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in staging environment}
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:?Set ALLOWED_ORIGINS in staging environment}
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL in staging environment}
+      ALLOW_SQLITE_IN_STRICT_ENV: ${ALLOW_SQLITE_IN_STRICT_ENV:-false}
+      TRUSTED_PROXY_IPS: ${TRUSTED_PROXY_IPS:-172.16.0.0/12,10.0.0.0/8}
+      FORWARDED_ALLOW_IPS: ${FORWARDED_ALLOW_IPS:-172.16.0.0/12,10.0.0.0/8}
+      GEMINI_API_KEY: ${GEMINI_API_KEY:?Set GEMINI_API_KEY in staging environment}
+      GNANI_API_KEY: ${GNANI_API_KEY:?Set GNANI_API_KEY in staging environment}
+      MOCK_AI_SERVICES: "0"
+      # Mandatory single-worker local adapters until Redis/S3 implementations land:
+      UVICORN_WORKERS: "1"
+      UVICORN_GRACEFUL_SHUTDOWN_SECONDS: "30"
+      VOICE_COORDINATOR_MODE: "local"
+      AUDIO_STORAGE_PROVIDER: "local"
+      AUDIO_STORAGE_KEY_FORMAT: "opaque"
+      AUDIO_STORAGE_DIR: /var/lib/ai-tutor/audio
+      TTS_TEMP_STORAGE_DIR: /var/lib/ai-tutor/tts_tmp
+      JOB_COORDINATOR_MODE: "local"
+      PROVIDER_HEALTH_MODE: "local"
+      TELEMETRY_SINK_MODE: "local"
+      AUDIO_CLEANUP_SCHEDULER_ENABLED: "true"
+    volumes:
+      - audio_data:/var/lib/ai-tutor/audio
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "python", "-c", "import sys, urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8000/api/v1/health/live', timeout=3).status == 200 else 1)"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - backend_net
+      - edge_net
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/index.html"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - edge_net
+
+  proxy:
+    image: nginx:alpine
+    restart: unless-stopped
+    ports:
+      - "${PROXY_HTTP_PORT:-8080}:80"
+      - "${PROXY_HTTPS_PORT:-8443}:443"
+    environment:
+      SERVER_NAME: ${SERVER_NAME:-localhost}
+      BACKEND_UPSTREAM: api:8000
+      FRONTEND_UPSTREAM: frontend:80
+    volumes:
+      - ./deploy/nginx/default.conf.template:/etc/nginx/templates/default.conf.template:ro
+      # Mount external TLS certs directory containing fullchain.pem and privkey.pem (read-only)
+      - ${TLS_CERTS_DIR:?Set TLS_CERTS_DIR to external cert folder containing fullchain.pem and privkey.pem}:/etc/nginx/certs:ro
+    depends_on:
+      api:
+        condition: service_healthy
+      frontend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://127.0.0.1:80/nginx-health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+    networks:
+      - edge_net
+
+  # ----------------------------------------------------------------------------
+  # Unimplemented Distributed Infrastructure Services (Gated Profile Only)
+  # Application adapters for Redis coordination/health/jobs and S3 audio storage
+  # are NOT yet implemented; keep disabled unless provisioning future adapters.
+  # ----------------------------------------------------------------------------
+  redis:
+    image: redis:7-alpine
+    profiles: ["future-distributed"]
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes", "--requirepass", "${REDIS_PASSWORD:?Set REDIS_PASSWORD when enabling future-distributed profile}"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli -a ${REDIS_PASSWORD} ping | grep -q PONG"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+  minio:
+    image: minio/minio:latest
+    profiles: ["future-distributed"]
+    restart: unless-stopped
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER when enabling future-distributed profile}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD when enabling future-distributed profile}
+    volumes:
+      - minio_data:/data
+    healthcheck:
+      test: ["CMD-SHELL", "curl -f http://127.0.0.1:9000/minio/health/live || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+    networks:
+      - backend_net
+
+volumes:
+  pg_data:
+  audio_data:
+  redis_data:
+  minio_data:
+
+networks:
+  backend_net:
+    driver: bridge
+  edge_net:
+    driver: bridge

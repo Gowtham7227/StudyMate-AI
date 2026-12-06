@@ -1,0 +1,865 @@
+import os
+import uuid
+import asyncio
+import datetime
+from typing import Optional, Dict, Any, List, Tuple
+from fastapi import APIRouter, Depends, HTTPException, Request, status
+from pydantic import BaseModel, Field
+from sqlalchemy import select, func
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.db.models.student import Student
+from backend.app.db.models.conversation import ConversationSession, ConversationTurn
+from backend.app.db.models.progress import LearningProgress
+from backend.app.db.models.curriculum import Topic
+from backend.app.db.models.audio import AudioArtifact
+from backend.app.db.models.quiz import Quiz, QuizQuestion, StudentAnswer, EvaluationResult
+from backend.app.agents.graph import create_agent_graph
+from backend.app.agents.state import AgentState, WorkflowType
+import json
+from backend.app.services.curriculum_service import CurriculumService
+from backend.app.services.learner_memory_service import LearnerMemoryService
+from backend.app.api.rate_limiter import (
+    RateLimiter,
+    StudentRateLimiter,
+    acquire_ai_concurrency_slot,
+    llm_provider_quota,
+    tts_provider_quota,
+)
+from backend.app.api.security import get_db, get_current_student
+from backend.app.db.session import supports_row_locking
+from backend.app.api.routes.audio import STORAGE_DIR
+from backend.app.config import get_max_tts_concurrency, sanitize_error_for_log
+from backend.app.services.observability import get_current_trace_context
+from backend.app.services.audio_cleanup_service import (
+    is_safe_audio_path,
+    create_exclusive_audio_file,
+    safe_commit_audio_artifacts_batch,
+    cleanup_created_audio_files,
+)
+from backend.app.services.audio_storage import (
+    AudioStorageProvider,
+    LocalAudioStorageProvider,
+    get_audio_storage_provider,
+)
+
+_DEFAULT_TUTOR_STORAGE_DIR = STORAGE_DIR
+
+router = APIRouter(prefix="/tutor", tags=["Tutor"])
+
+tutor_ip_limiter = RateLimiter(
+    "tutor_turn_ip",
+    limit=120,
+    window_seconds=60,
+    limit_env_var="RATE_LIMIT_TUTOR_TURN_IP_PER_MIN",
+)
+tutor_student_limiter = StudentRateLimiter(
+    "tutor_turn",
+    limit=30,
+    window_seconds=60,
+    limit_env_var="RATE_LIMIT_TUTOR_TURN_PER_MIN",
+)
+
+class TutorTurnRequest(BaseModel):
+    session_id: Optional[str] = None
+    user_message: str = Field(min_length=1)
+    active_topic_id: Optional[str] = None
+    audio_file_id: Optional[str] = None
+    synthesize_speech: bool = False
+
+class AudioSectionResponse(BaseModel):
+    section_index: int
+    total_sections: int
+    title: str
+    audio_url: Optional[str] = None
+    audio_id: Optional[str] = None
+    speech_text: Optional[str] = None
+    status: str = "completed"
+
+class TutorTurnResponse(BaseModel):
+    session_id: str
+    turn_id: str
+    workflow: str
+    active_agent: str
+    response_text: str
+    structured_content: Optional[Dict[str, Any]] = None
+    speech_text: Optional[str] = None
+    quiz_question: Optional[Dict[str, Any]] = None
+    evaluation_result: Optional[Dict[str, Any]] = None
+    performance_analysis: Optional[Dict[str, Any]] = None
+    audio_url: Optional[str] = None
+    audio_sections: Optional[List[AudioSectionResponse]] = None
+
+def is_duplicate_answer_unique_violation(err: IntegrityError) -> bool:
+    """
+    Explicitly classifies whether an IntegrityError was caused by the composite unique constraint
+    on (question_id, student_id) in student_answers ('uq_answer_question_student').
+    Fails closed (returns False) for all other integrity errors (NOT NULL, FK, check constraints,
+    unrelated unique constraints, or unknown dialects/errors).
+    """
+    orig = getattr(err, "orig", None)
+    if orig is None:
+        return False
+
+    # 1. PostgreSQL structured constraint metadata (asyncpg / psycopg2)
+    # SQLSTATE 23505: unique_violation
+    pgcode = getattr(orig, "pgcode", None) or getattr(orig, "sqlstate", None)
+    if pgcode == "23505":
+        diag = getattr(orig, "diag", None)
+        constraint_name = (
+            getattr(diag, "constraint_name", None)
+            if diag and getattr(diag, "constraint_name", None) is not None
+            else getattr(orig, "constraint_name", None)
+        )
+        table_name = (
+            getattr(diag, "table_name", None)
+            if diag and getattr(diag, "table_name", None) is not None
+            else getattr(orig, "table_name", None)
+        )
+
+        return (
+            constraint_name == "uq_answer_question_student"
+            and table_name == "student_answers"
+        )
+
+    # 2. SQLite inspection
+    orig_msg = str(orig)
+
+    # Match exact expected table and column combination for SQLite:
+    # "UNIQUE constraint failed: student_answers.question_id, student_answers.student_id"
+    if "UNIQUE constraint failed:" in orig_msg:
+        _, _, cols_part = orig_msg.partition("UNIQUE constraint failed:")
+        cols = [c.strip() for c in cols_part.split(",")]
+        expected_cols_1 = ["student_answers.question_id", "student_answers.student_id"]
+        expected_cols_2 = ["student_answers.student_id", "student_answers.question_id"]
+        if cols == expected_cols_1 or cols == expected_cols_2:
+            return True
+
+    # Unknown dialect or unrecognized integrity error -> fail closed
+    return False
+
+@router.post("/turn", response_model=TutorTurnResponse)
+async def execute_tutor_turn(
+    req: TutorTurnRequest,
+    request: Request,
+    _ip_limiter: None = Depends(tutor_ip_limiter),
+    current_student: Student = Depends(get_current_student),
+    _student_limiter: None = Depends(tutor_student_limiter),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Execute a conversational tutor turn through the LangGraph 7-agent pipeline.
+    Enforces per-IP, per-student, and shared provider request quotas before
+    executing AI inference, and persists session/mastery updates atomically.
+    """
+    # Shared database-backed provider request quotas checked prior to mutating session state
+    await llm_provider_quota.check(db)
+    if req.synthesize_speech and getattr(request.app.state, "tts_service", None):
+        await tts_provider_quota.check(db)
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+
+    # 1. Topic information & tier alignment
+    topic: Optional[Topic] = None
+    if req.active_topic_id:
+        is_aligned = await CurriculumService.validate_topic_alignment(
+            db, current_student.id, req.active_topic_id
+        )
+        if is_aligned:
+            topic = await CurriculumService.get_topic_by_id(db, req.active_topic_id)
+
+    # 2. Resolve or create ConversationSession strictly scoped to current_student
+    session: Optional[ConversationSession] = None
+    if req.session_id:
+        sess_stmt = select(ConversationSession).where(
+            ConversationSession.id == req.session_id,
+            ConversationSession.student_id == current_student.id,
+        )
+        if supports_row_locking(db):
+            sess_stmt = sess_stmt.with_for_update()
+        res = await db.execute(sess_stmt)
+        session = res.scalar_one_or_none()
+        if not session:
+            # Foreign or non-existent session ID: safely reject with 404
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail="Conversation session not found.",
+            )
+
+    if not session:
+        subj = topic.subject.name if (topic and topic.subject) else "General"
+        top_name = topic.chapter_title if topic else (req.active_topic_id or "General")
+        session = ConversationSession(
+            id=f"sess_{uuid.uuid4().hex[:12]}",
+            student_id=current_student.id,
+            active_subject=subj,
+            active_topic=top_name,
+            is_paused=0,
+            started_at=now,
+        )
+        db.add(session)
+        await db.flush()
+    elif topic:
+        session.active_topic = topic.chapter_title
+        if topic.subject:
+            session.active_subject = topic.subject.name
+
+    # 3. Retrieve recent turn history for conversational context
+    turns_stmt = (
+        select(ConversationTurn)
+        .where(
+            ConversationTurn.session_id == session.id,
+            ConversationTurn.student_id == current_student.id,
+        )
+        .order_by(ConversationTurn.created_at.desc())
+        .limit(5)
+    )
+    turn_rows = (await db.execute(turns_stmt)).scalars().all()
+    history = []
+    for t in reversed(turn_rows):
+        history.append({"role": "user", "content": t.user_input})
+        history.append({"role": "assistant", "content": t.agent_response})
+
+    # 4. Check for pending active quiz question for this session and student
+    pending_row = None
+    if session.active_question_id:
+        pending_stmt = (
+            select(QuizQuestion, Quiz)
+            .join(Quiz, QuizQuestion.quiz_id == Quiz.id)
+            .where(
+                QuizQuestion.id == session.active_question_id,
+                QuizQuestion.student_id == current_student.id,
+                Quiz.session_id == session.id,
+                Quiz.student_id == current_student.id,
+                Quiz.status == "in_progress",
+            )
+        )
+        res_pq = await db.execute(pending_stmt)
+        pending_row = res_pq.first()
+
+    if not pending_row:
+        pending_stmt = (
+            select(QuizQuestion, Quiz)
+            .join(Quiz, QuizQuestion.quiz_id == Quiz.id)
+            .where(
+                Quiz.session_id == session.id,
+                Quiz.student_id == current_student.id,
+                Quiz.status == "in_progress",
+                QuizQuestion.student_id == current_student.id,
+            )
+            .order_by(Quiz.created_at.desc())
+            .limit(1)
+        )
+        res_pq = await db.execute(pending_stmt)
+        pending_row = res_pq.first()
+
+    # Staleness check: mark abandoned if older than 24 hours (86400s)
+    if pending_row:
+        pq_q, pq_quiz = pending_row
+        q_created = pq_quiz.created_at
+        if q_created.tzinfo is None:
+            q_created = q_created.replace(tzinfo=datetime.timezone.utc)
+        age_sec = (now - q_created).total_seconds()
+        if age_sec > 86400.0:
+            pq_quiz.status = "abandoned"
+            session.active_quiz_id = None
+            session.active_question_id = None
+            pending_row = None
+
+    # Cross-Topic Switch Isolation:
+    # If the student explicitly requested a different verified topic, do not hydrate
+    # the pending quiz from the previous topic into this turn's evaluation context.
+    # Safely transition the old quiz to 'abandoned' and reset session active quiz state.
+    if pending_row and topic:
+        pq_q, pq_quiz = pending_row
+        if pq_quiz.topic_id != topic.id:
+            pq_quiz.status = "abandoned"
+            session.active_quiz_id = None
+            session.active_question_id = None
+            session.remediation_count = 0
+            session.remediation_topic_id = topic.id
+            pending_row = None
+
+    pending_quiz_dict = None
+    active_question_id_str: Optional[str] = None
+    active_quiz_id_str: Optional[str] = None
+    if pending_row:
+        active_qq, active_q = pending_row
+        active_question_id_str = str(active_qq.id)
+        active_quiz_id_str = str(active_q.id)
+        pending_quiz_dict = {
+            "id": active_qq.id,
+            "quiz_id": active_q.id,
+            "question_text": active_qq.question_text,
+            "expected_answer": active_qq.expected_answer,
+            "hint": active_qq.hint,
+            "difficulty": active_qq.difficulty,
+            "topic_id": active_q.topic_id,
+        }
+        # If topic was not explicitly passed in request, retrieve from active quiz
+        if not topic and active_q.topic_id:
+            topic = await CurriculumService.get_topic_by_id(db, active_q.topic_id)
+
+    # 5. Retrieve persisted topic mastery for student (baseline 0.5)
+    current_mastery = 0.5
+    if topic:
+        prog_stmt = select(LearningProgress).where(
+            LearningProgress.student_id == current_student.id,
+            LearningProgress.topic_id == topic.id,
+        )
+        prog_res = await db.execute(prog_stmt)
+        prog_row = prog_res.scalar_one_or_none()
+        if prog_row:
+            current_mastery = float(prog_row.mastery_score)
+
+    # Remediation reset conditions & topic tracking
+    msg_clean = (req.user_message or "").strip().lower()
+    if any(w in msg_clean for w in ["fresh attempt", "start fresh", "try again", "restart", "మళ్లీ ప్రయత్నించండి", "కొత్త ప్రయత్నం"]):
+        session.remediation_count = 0
+    elif any(w in msg_clean for w in ["cancel quiz", "stop quiz", "exit quiz", "quit quiz", "క్విజ్ ఆపండి", "క్విజ్ వద్దు"]):
+        session.remediation_count = 0
+
+    if topic:
+        if session.remediation_topic_id and session.remediation_topic_id != topic.id:
+            session.remediation_count = 0
+            session.remediation_topic_id = topic.id
+        elif not session.remediation_topic_id:
+            session.remediation_topic_id = topic.id
+
+    # 5b. Retrieve learner memory: preferences, active misconceptions, and spaced review status
+    learner_prefs = await LearnerMemoryService.get_learner_preferences(
+        db=db,
+        student_id=current_student.id,
+        default_language=current_student.preferred_language,
+    )
+    active_misconceptions = []
+    is_rev_due = False
+    if topic:
+        active_misconceptions = await LearnerMemoryService.get_active_misconceptions(
+            db=db,
+            student_id=current_student.id,
+            topic_id=topic.id,
+        )
+        if prog_row:
+            r_due = prog_row.next_review_due_at
+            if r_due:
+                if r_due.tzinfo is None:
+                    r_due = r_due.replace(tzinfo=datetime.timezone.utc)
+                now_utc = now if now.tzinfo else now.replace(tzinfo=datetime.timezone.utc)
+                is_rev_due = (r_due <= now_utc)
+            if prog_row.needs_revision == 1:
+                is_rev_due = True
+
+    # 6. Construct AgentState with concurrency-safe trace context propagation
+    trace_ctx = get_current_trace_context()
+    req_corr_id = getattr(getattr(request, "state", None), "correlation_id", None) or (
+        trace_ctx.correlation_id if trace_ctx is not None else None
+    )
+    req_trace_id = getattr(getattr(request, "state", None), "trace_id", None) or (
+        trace_ctx.trace_id if trace_ctx is not None else None
+    )
+    initial_state: AgentState = {
+        "student_id": current_student.id,
+        "conversation_id": session.id,
+        "session_id": session.id,
+        "correlation_id": req_corr_id,
+        "trace_id": req_trace_id,
+        "student_context": {
+            "nickname": current_student.nickname,
+            "education_level": current_student.education_level,
+            "grade_or_year": current_student.grade_or_year,
+            "group_stream": current_student.group_stream,
+            "preferred_language": learner_prefs.get("preferred_language") or current_student.preferred_language,
+        },
+        "learning_preferences": learner_prefs,
+        "student_preferences": learner_prefs,
+        "active_misconceptions": active_misconceptions,
+        "is_revision_due": is_rev_due,
+        "curriculum_context": {
+            "source_board": topic.source.board_or_state if topic and topic.source else None,
+            "textbook_edition": topic.source.textbook_edition if topic and topic.source else None,
+        },
+        "active_topic_id": topic.id if topic else None,
+        "active_topic_name": topic.chapter_title if topic else None,
+        "verified_formulas_json": topic.verified_formulas_json if topic else None,
+        "learning_objectives_json": topic.learning_objectives_json if topic else None,
+        "user_message": req.user_message,
+        "conversation_history": history,
+        "hop_count": 0,
+        "loop_count": session.remediation_count,
+        "maximum_loop_count": 3,
+        "llm_call_count": 0,
+        "max_llm_budget": 1,
+        "is_terminal": False,
+        "quiz_question": pending_quiz_dict,
+        "performance_analysis": {
+            "new_mastery": current_mastery,
+        },
+    }
+
+    student_id_str = str(current_student.id)
+    session_id_str = str(session.id)
+
+    # 5. Execute LangGraph StateGraph under process-local LLM concurrency guard
+    llm_service = getattr(request.app.state, "llm_service", None)
+    graph = create_agent_graph(llm_service=llm_service, db_session=db)
+    async with acquire_ai_concurrency_slot("llm", max_concurrency=16, env_var="MAX_CONCURRENT_LLM_PER_WORKER"):
+        result_state = await graph.ainvoke(initial_state)
+
+    # If topic was dynamically resolved by MasterOrchestrator, link it
+    resolved_tid = result_state.get("active_topic_id")
+    if not topic and resolved_tid:
+        topic = await CurriculumService.get_topic_by_id(db, resolved_tid)
+        if topic:
+            session.active_topic = topic.chapter_title
+            session.active_subject = topic.subject.name if topic.subject else session.active_subject
+
+    # Check for agent execution failure: return clear failure response rather than fake success
+    agent_error = result_state.get("error")
+    if agent_error:
+        import logging
+        logging.getLogger("uvicorn.error").error(
+            "Tutor turn failed during agent execution [corr=%s]: %s",
+            req_corr_id,
+            sanitize_error_for_log(RuntimeError(str(agent_error))),
+        )
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Tutor teaching agent encountered a temporary service issue. Please try again.",
+        )
+
+    telemetry_sink = getattr(getattr(request.app, "state", None), "telemetry_sink", None)
+    if telemetry_sink is not None:
+        telemetry_sink.record_event(
+            "tutor_turn",
+            component="tutor",
+            outcome="ok",
+            correlation_id=req_corr_id,
+            trace_id=req_trace_id,
+            attributes={
+                "workflow": result_state.get("workflow", "DIRECT_TEACHING"),
+                "hop_count": int(result_state.get("hop_count", 0) or 0),
+                "synthesize_speech": bool(req.synthesize_speech),
+            },
+        )
+
+    final_reply = result_state.get("final_response", "")
+    workflow = result_state.get("workflow", "DIRECT_TEACHING")
+    active_agent = result_state.get("current_agent", "orchestrator")
+
+    # Speech text extraction: separate from visual content containing LaTeX
+    speech_text = result_state.get("speech_text")
+    if not speech_text:
+        from backend.app.services.speech_cleaner import clean_text_for_speech
+        speech_text = clean_text_for_speech(final_reply)
+
+    # Structured content extraction for rich UI rendering
+    structured_content = result_state.get("structured_content")
+    if not structured_content and final_reply:
+        from backend.app.schemas.educational_content import parse_markdown_to_blocks
+        blocks = parse_markdown_to_blocks(final_reply)
+        structured_content = {
+            "title": topic.chapter_title if (topic and topic.chapter_title) else "Academic Explanation",
+            "blocks": [b.model_dump() for b in blocks],
+        }
+
+    # 6. Bounded Parallel TTS Audio Synthesis (max concurrency 3, order preserved)
+    audio_url = None
+    audio_sections: Optional[List[AudioSectionResponse]] = None
+    created_artifacts: List[AudioArtifact] = []
+    created_files: List[Tuple[str, str]] = []
+    commit_attempted = False
+    storage_provider: Optional[AudioStorageProvider] = None
+    if STORAGE_DIR != _DEFAULT_TUTOR_STORAGE_DIR:
+        storage_provider = get_audio_storage_provider(storage_dir=STORAGE_DIR)
+    else:
+        injected_storage = getattr(getattr(request.app, "state", None), "audio_storage", None)
+        storage_provider = injected_storage or get_audio_storage_provider(storage_dir=STORAGE_DIR)
+
+    try:
+        if req.synthesize_speech and hasattr(request.app.state, "tts_service") and request.app.state.tts_service:
+            tts_svc = request.app.state.tts_service
+            from backend.app.services.speech_cleaner import split_markdown_into_speech_sections
+
+            speech_sections = split_markdown_into_speech_sections(final_reply, max_chunk_chars=500)
+            if not speech_sections and speech_text:
+                speech_sections = [{"title": "Tutor Explanation", "speech_text": speech_text}]
+
+            if speech_sections:
+                total_sec = len(speech_sections)
+                max_concurrency = get_max_tts_concurrency()
+                tts_semaphore = asyncio.Semaphore(max_concurrency)
+
+                async def _synthesize_single_section(idx: int, sec: dict):
+                    sec_title = sec["title"]
+                    sec_text = sec["speech_text"]
+                    async with tts_semaphore:
+                        try:
+                            audio_bytes = await tts_svc.synthesize(
+                                text=sec_text,
+                                language=current_student.preferred_language,
+                            )
+                            if audio_bytes:
+                                raw_aud_id = f"aud_{uuid.uuid4().hex[:12]}"
+                                aud_id, object_key, obj_meta = await storage_provider.put_exclusive(
+                                    artifact_id=raw_aud_id,
+                                    data=audio_bytes,
+                                    extension=".wav",
+                                    content_type="audio/wav",
+                                    media_kind="audio",
+                                    student_scope=current_student.id,
+                                    structured=storage_provider.uses_opaque_db_keys,
+                                )
+                                db_ref = storage_provider.db_reference_for_key(object_key)
+                                # Immediately record ref for cancellation tracking
+                                created_files.append((aud_id, db_ref))
+                                audio_row = AudioArtifact(
+                                    id=aud_id,
+                                    student_id=current_student.id,
+                                    file_path=db_ref,
+                                    byte_size=obj_meta.byte_size,
+                                    mime_type="audio/wav",
+                                    expires_at=now + datetime.timedelta(days=7),
+                                )
+                                sec_url = f"/api/v1/audio/{aud_id}"
+                                sec_response = AudioSectionResponse(
+                                    section_index=idx,
+                                    total_sections=total_sec,
+                                    title=sec_title,
+                                    audio_url=sec_url,
+                                    audio_id=aud_id,
+                                    speech_text=sec_text,
+                                    status="completed",
+                                )
+                                return (idx, sec_response, audio_row)
+                        except Exception as ex:
+                            import logging
+                            logging.getLogger("uvicorn.error").warning(
+                                "TTS synthesis failed for section %d (%s): %s", idx, sec_title, ex
+                            )
+
+                        failed_response = AudioSectionResponse(
+                            section_index=idx,
+                            total_sections=total_sec,
+                            title=sec_title,
+                            audio_url=None,
+                            audio_id=None,
+                            speech_text=sec_text,
+                            status="failed",
+                        )
+                        return (idx, failed_response, None)
+
+                # Launch bounded concurrent tasks
+                tasks = [
+                    asyncio.create_task(_synthesize_single_section(idx, sec))
+                    for idx, sec in enumerate(speech_sections)
+                ]
+
+                try:
+                    section_results = await asyncio.gather(*tasks)
+                except BaseException:
+                    # Request cancellation or unexpected error:
+                    # 1. Cancel any task that hasn't completed yet
+                    for t in tasks:
+                        if not t.done():
+                            t.cancel()
+                    # 2. Await all tasks to finish/abort to ensure no detached task writes a file after cleanup
+                    await asyncio.gather(*tasks, return_exceptions=True)
+                    raise
+
+                # Strict input order preservation
+                section_results.sort(key=lambda r: r[0])
+
+                audio_sections = []
+                for idx, sec_response, audio_row in section_results:
+                    audio_sections.append(sec_response)
+                    if audio_row is not None:
+                        created_artifacts.append(audio_row)
+                        db.add(audio_row)
+                        if audio_url is None:
+                            audio_url = sec_response.audio_url
+
+        # 7. Persist ConversationTurn
+        turn_id = f"turn_{uuid.uuid4().hex[:12]}"
+        turn = ConversationTurn(
+            id=turn_id,
+            session_id=session.id,
+            student_id=current_student.id,
+            role="tutor",
+            agent_name=active_agent,
+            user_input=req.user_message,
+            agent_response=final_reply,
+            spoken_response=speech_text,
+            intent=workflow,
+            created_at=now,
+        )
+        db.add(turn)
+
+        # 8. Multi-turn Quiz State Persistence & Evaluation Recording
+        eval_res = result_state.get("evaluation_result")
+        already_answered = False
+
+        # If an active question was evaluated, record student answer and evaluation
+        if pending_row and eval_res:
+            active_qq, active_q = pending_row
+            evaluated_topic_id = active_q.topic_id
+
+            # Defense-in-depth: Never persist an evaluation if there is an explicit topic mismatch
+            if topic and topic.id != evaluated_topic_id:
+                import logging
+                logging.getLogger("uvicorn.error").error(
+                    "Cross-topic evaluation blocked at persistence boundary: "
+                    "question topic %s != request topic %s",
+                    evaluated_topic_id,
+                    topic.id,
+                )
+                active_q.status = "abandoned"
+                session.active_quiz_id = None
+                session.active_question_id = None
+            else:
+                # Check for duplicate answer submission
+                dup_check_stmt = select(StudentAnswer).where(
+                    StudentAnswer.question_id == active_qq.id,
+                    StudentAnswer.student_id == current_student.id,
+                )
+                existing_ans = (await db.execute(dup_check_stmt)).scalar_one_or_none()
+                if existing_ans:
+                    already_answered = True
+                else:
+                    student_ans = StudentAnswer(
+                        id=f"ans_{uuid.uuid4().hex[:12]}",
+                        quiz_id=active_q.id,
+                        question_id=active_qq.id,
+                        student_id=current_student.id,
+                        transcript=req.user_message,
+                        audio_file_id=req.audio_file_id,
+                        submitted_at=now,
+                    )
+                    db.add(student_ans)
+
+                    eval_record = EvaluationResult(
+                        id=f"eval_{uuid.uuid4().hex[:12]}",
+                        answer_id=student_ans.id,
+                        student_id=current_student.id,
+                        is_correct=1 if eval_res.get("is_correct") else 0,
+                        score=float(eval_res.get("score", 0.0)),
+                        feedback_text=eval_res.get("feedback", ""),
+                        misconceptions_json=json.dumps(eval_res.get("misconception")) if eval_res.get("misconception") else None,
+                        evaluated_at=now,
+                    )
+                    db.add(eval_record)
+                    await db.flush()
+
+                    # Phase 6.4B: Learner Misconception Engine
+                    if not already_answered and evaluated_topic_id:
+                        diag_misc = eval_res.get("misconception")
+                        ev_score = float(eval_res.get("score", 0.0))
+                        ev_correct = bool(eval_res.get("is_correct", False))
+                        if diag_misc and (not ev_correct or ev_score < 0.6):
+                            await LearnerMemoryService.record_or_update_misconception(
+                                db=db,
+                                student_id=current_student.id,
+                                topic_id=evaluated_topic_id,
+                                misconception_text=diag_misc,
+                                student_answer_text=req.user_message,
+                            )
+                        elif ev_correct and ev_score >= 0.8:
+                            await LearnerMemoryService.resolve_misconceptions_for_topic(
+                                db=db,
+                                student_id=current_student.id,
+                                topic_id=evaluated_topic_id,
+                                resolution_evidence=f"Turn {turn_id}: Demonstrated mastery with correct answer (score={ev_score:.2f})",
+                            )
+
+                    active_q.status = "completed"
+                    active_q.score_percentage = float(eval_res.get("score", 0.0)) * 100.0
+
+                    # Remediation lifecycle persistence & increment
+                    is_correct = bool(eval_res.get("is_correct", False))
+                    if is_correct:
+                        # Successful demonstration: reset remediation retry counter
+                        session.remediation_count = 0
+                    else:
+                        # Failed answer: increment remediation retry count exactly once
+                        session.remediation_count += 1
+                        if session.remediation_count >= 3:
+                            # Ceiling reached: stop automatic remediation follow-up questions
+                            result_state["quiz_question"] = None
+                            limit_note = (
+                                "\n\n---\n"
+                                "ℹ️ **పునశ్చరణ పరిమితి ముగిసింది (Remediation Limit Reached)**:\n"
+                                "మీరు ఈ అంశంపై గరిష్టంగా 3 పునశ్చరణ ప్రయత్నాలు పూర్తి చేసుకున్నారు. "
+                                "దయచేసి ప్రాథమిక పాఠ్యాంశాన్ని మళ్లీ పరిశీలించండి లేదా ఉపాధ్యాయుడి వివరణను రివైజ్ చేయండి. "
+                                "కొత్త అభ్యసన ప్రయత్నాన్ని ప్రారంభించడానికి సిద్ధంగా ఉన్నప్పుడు 'కొత్త ప్రయత్నం' అని చెప్పండి.\n\n"
+                                "(You have completed the maximum of 3 remediation retries for this concept. "
+                                "Please review the foundational lesson or teacher explanation. "
+                                "When ready for a fresh attempt, simply ask for a fresh attempt.)"
+                            )
+                            final_reply += limit_note
+                            result_state["final_response"] = final_reply
+
+                # Clear session active question unless a fresh question was generated in this turn
+                session.active_quiz_id = None
+                session.active_question_id = None
+
+        # Check if student explicitly cancelled active quiz
+        elif pending_row and result_state.get("quiz_question") is None and "రద్దు చేయబడింది" in final_reply:
+            active_qq, active_q = pending_row
+            active_q.status = "abandoned"
+            session.active_quiz_id = None
+            session.active_question_id = None
+            session.remediation_count = 0
+
+        # If a fresh question was generated (either via QUIZ_GENERATION or follow-up in EVALUATION_REMEDIATION_AND_QUIZ)
+        fresh_q_data = result_state.get("quiz_question")
+        is_fresh_quiz = False
+        if fresh_q_data and isinstance(fresh_q_data, dict) and session.remediation_count < 3:
+            if not pending_row:
+                is_fresh_quiz = True
+            elif workflow == WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value and fresh_q_data.get("question_text") != pending_row[0].question_text:
+                is_fresh_quiz = True
+            elif fresh_q_data.get("id") is None and workflow == WorkflowType.QUIZ_GENERATION.value:
+                is_fresh_quiz = True
+
+        if is_fresh_quiz and fresh_q_data:
+            new_quiz_id = f"quiz_{uuid.uuid4().hex[:12]}"
+            new_quiz = Quiz(
+                id=new_quiz_id,
+                session_id=session.id,
+                student_id=current_student.id,
+                topic_id=topic.id if topic else None,
+                difficulty=fresh_q_data.get("difficulty", "medium"),
+                score_percentage=0.0,
+                status="in_progress",
+                created_at=now,
+            )
+            db.add(new_quiz)
+
+            new_qq_id = f"qq_{uuid.uuid4().hex[:12]}"
+            new_qq = QuizQuestion(
+                id=new_qq_id,
+                quiz_id=new_quiz.id,
+                student_id=current_student.id,
+                question_text=fresh_q_data.get("question_text", ""),
+                expected_answer=fresh_q_data.get("expected_answer", ""),
+                hint=fresh_q_data.get("hint", ""),
+                difficulty=fresh_q_data.get("difficulty", "medium"),
+            )
+            db.add(new_qq)
+
+            session.active_quiz_id = new_quiz.id
+            session.active_question_id = new_qq.id
+
+            # Inject IDs into response object
+            fresh_q_data["id"] = new_qq_id
+            fresh_q_data["quiz_id"] = new_quiz.id
+
+        # 9. Cumulative Topic Mastery Update
+        # Persist updated mastery ONLY after valid evaluation and not on duplicate submission
+        perf_data = result_state.get("performance_analysis")
+        if eval_res and perf_data and not already_answered:
+            # Strictly attribute mastery update to evaluated question's topic
+            target_topic_id = active_q.topic_id if pending_row else (topic.id if topic else None)
+
+            # Defense-in-depth: Never write mastery to a topic different from evaluated question's topic
+            if target_topic_id and (not topic or not pending_row or topic.id == active_q.topic_id):
+                new_mastery = float(perf_data.get("new_mastery", current_mastery))
+                has_active_misc = len(
+                    await LearnerMemoryService.get_active_misconceptions(db, current_student.id, target_topic_id)
+                ) > 0
+                await LearnerMemoryService.upsert_learning_progress(
+                    db=db,
+                    student_id=current_student.id,
+                    topic_id=target_topic_id,
+                    new_mastery=new_mastery,
+                    score=float(eval_res.get("score", 0.0)),
+                    is_correct=bool(eval_res.get("is_correct", False)),
+                    has_active_misconceptions=has_active_misc,
+                    now=now,
+                )
+
+        commit_attempted = True
+        await safe_commit_audio_artifacts_batch(
+            db=db,
+            artifacts=created_artifacts,
+            storage_dir=STORAGE_DIR,
+            storage_provider=storage_provider,
+        )
+    except IntegrityError as integrity_err:
+        if created_files:
+            await cleanup_created_audio_files(
+                created_files=created_files,
+                storage_dir=STORAGE_DIR,
+                original_err=integrity_err,
+                storage_provider=storage_provider,
+            )
+        await db.rollback()
+        # Concurrency race handling strictly for verified duplicate quiz answer submission
+        if (
+            is_duplicate_answer_unique_violation(integrity_err)
+            and active_question_id_str
+            and student_id_str
+        ):
+            winning_ans_res = await db.execute(
+                select(StudentAnswer).where(
+                    StudentAnswer.question_id == active_question_id_str,
+                    StudentAnswer.student_id == student_id_str,
+                )
+            )
+            winning_ans = winning_ans_res.scalar_one_or_none()
+            if winning_ans:
+                eval_stmt = select(EvaluationResult).where(
+                    EvaluationResult.answer_id == winning_ans.id
+                )
+                winning_eval = (await db.execute(eval_stmt)).scalar_one_or_none()
+                winning_eval_dict = None
+                winning_response_text = final_reply
+                if winning_eval:
+                    winning_response_text = winning_eval.feedback_text or final_reply
+                    winning_eval_dict = {
+                        "is_correct": bool(winning_eval.is_correct),
+                        "score": winning_eval.score,
+                        "feedback": winning_eval.feedback_text,
+                        "misconception": json.loads(winning_eval.misconceptions_json) if winning_eval.misconceptions_json else None,
+                    }
+
+                return TutorTurnResponse(
+                    session_id=session_id_str,
+                    turn_id=turn_id,
+                    workflow=workflow,
+                    active_agent=active_agent,
+                    response_text=winning_response_text,
+                    structured_content=structured_content,
+                    speech_text=winning_response_text,
+                    quiz_question=result_state.get("quiz_question"),
+                    evaluation_result=winning_eval_dict or result_state.get("evaluation_result"),
+                    performance_analysis=result_state.get("performance_analysis"),
+                    audio_url=None,
+                    audio_sections=None,
+                )
+        raise
+    except (Exception, asyncio.CancelledError) as err:
+        if not commit_attempted and created_files:
+            await cleanup_created_audio_files(
+                created_files=created_files,
+                storage_dir=STORAGE_DIR,
+                original_err=err,
+                storage_provider=storage_provider,
+            )
+        raise
+
+    return TutorTurnResponse(
+        session_id=session.id,
+        turn_id=turn.id,
+        workflow=workflow,
+        active_agent=active_agent,
+        response_text=final_reply,
+        structured_content=structured_content,
+        speech_text=speech_text,
+        quiz_question=result_state.get("quiz_question"),
+        evaluation_result=result_state.get("evaluation_result"),
+        performance_analysis=perf_data,
+        audio_url=audio_url,
+        audio_sections=audio_sections,
+    )

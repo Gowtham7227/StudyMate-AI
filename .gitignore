@@ -1,0 +1,71 @@
+# Environment variables & secrets (CRITICAL: never commit)
+.env
+.env.*
+*.env
+!.env.example
+!.env.prod.example
+secrets/
+*.pem
+*.key
+*.crt
+*.p12
+*.pfx
+
+# Local databases, WAL/SHM journals & backups (CRITICAL: never commit)
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backend/tutor_app.db*
+backend/backups/
+backend/recovery_test/
+
+# Python virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Node dependencies & frontend coverage
+node_modules/
+frontend/coverage/
+
+# Python bytecode, test/lint caches & build artifacts
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+build/
+dist/
+dist_extension/
+*.egg-info/
+
+# Audio files (recordings and generated speech)
+*.wav
+*.mp3
+*.ogg
+*.flac
+*.m4a
+*.aac
+*.pcm
+
+# Logs, runtime storage & temporary run files
+*.log
+logs/
+tmp/
+uploads/
+scratch/
+powershell.cmd
+
+# Editor & OS temporary files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+desktop.ini

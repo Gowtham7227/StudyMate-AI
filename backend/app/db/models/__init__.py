@@ -1,0 +1,38 @@
+from backend.app.db.base import Base
+from backend.app.db.models.student import Student
+from backend.app.db.models.token import RefreshToken, RevokedToken, RefreshIdempotencyRecord
+from backend.app.db.models.curriculum import CurriculumSource, Subject, Topic, TopicAlias, TopicStreamMapping
+from backend.app.db.models.audio import AudioArtifact, PendingAudioCleanup
+from backend.app.db.models.study_plan import StudyPlan, StudyMilestone
+from backend.app.db.models.conversation import ConversationSession, ConversationTurn
+from backend.app.db.models.quiz import Quiz, QuizQuestion, StudentAnswer, EvaluationResult
+from backend.app.db.models.progress import LearningProgress
+from backend.app.db.models.learner_memory import StudentMisconception, LearnerPreference
+from backend.app.db.models.rate_limit import RateLimitRecord
+
+__all__ = [
+    "Base",
+    "Student",
+    "RefreshToken",
+    "RevokedToken",
+    "RefreshIdempotencyRecord",
+    "CurriculumSource",
+    "Subject",
+    "Topic",
+    "TopicAlias",
+    "TopicStreamMapping",
+    "AudioArtifact",
+    "PendingAudioCleanup",
+    "StudyPlan",
+    "StudyMilestone",
+    "ConversationSession",
+    "ConversationTurn",
+    "Quiz",
+    "QuizQuestion",
+    "StudentAnswer",
+    "EvaluationResult",
+    "LearningProgress",
+    "StudentMisconception",
+    "LearnerPreference",
+    "RateLimitRecord",
+]

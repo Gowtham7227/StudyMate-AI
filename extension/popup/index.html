@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AI Student Tutor</title>
+  <style>
+    body {
+      width: 320px;
+      margin: 0;
+      padding: 16px;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+      background-color: #f8fafc;
+      color: #0f172a;
+      box-sizing: border-box;
+    }
+    .header {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin-bottom: 12px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      font-size: 11px;
+      font-weight: 600;
+      background-color: #e0e7ff;
+      color: #4338ca;
+      border-radius: 9999px;
+    }
+    h1 {
+      font-size: 15px;
+      margin: 0;
+      font-weight: 700;
+    }
+    p {
+      font-size: 13px;
+      color: #475569;
+      line-height: 1.4;
+      margin: 0 0 16px 0;
+    }
+    button.primary-btn {
+      width: 100%;
+      padding: 10px 14px;
+      background-color: #4f46e5;
+      color: #ffffff;
+      border: none;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      gap: 6px;
+      transition: background-color 0.15s ease;
+    }
+    button.primary-btn:hover {
+      background-color: #4338ca;
+    }
+    button.primary-btn:disabled {
+      background-color: #94a3b8;
+      cursor: not-allowed;
+    }
+    .status-area {
+      margin-top: 12px;
+      padding: 8px 10px;
+      background-color: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 6px;
+      font-size: 12px;
+      color: #64748b;
+    }
+  </style>
+</head>
+<body>
+  <div class="header">
+    <h1>Gnani AI Tutor</h1>
+    <span class="badge">Side Panel Ready</span>
+  </div>
+  <p>Interactive bilingual AI voice tutor for school and intermediate curriculum.</p>
+  <button id="open-sidepanel-btn" class="primary-btn" disabled>
+    <span>Open Full AI Tutor</span>
+    <span>&rarr;</span>
+  </button>
+  <div id="status-text" class="status-area">Initializing window context...</div>
+
+  <script src="popup.js"></script>
+</body>
+</html>

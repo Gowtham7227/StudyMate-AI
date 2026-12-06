@@ -1,0 +1,1046 @@
+/**
+ * API client for the AI Student Tutor Multi-Agent System.
+ * Handles authenticated audio upload, Gnani STT, LangGraph tutor turns, Gnani TTS,
+ * and automated single-flight refresh token rotation on HTTP 401 (Access token expired).
+ */
+
+export interface StudentAuthContext {
+  token?: string;
+  csrfToken?: string;
+}
+
+export interface AudioUploadResponse {
+  audio_id: string;
+  byte_size: number;
+  mime_type: string;
+  transcript?: string;
+}
+
+export interface TranscribeResponse {
+  audio_id: string;
+  transcript: string;
+  language?: string;
+}
+
+export interface TutorTurnRequest {
+  session_id?: string;
+  user_message: string;
+  active_topic_id?: string;
+  audio_file_id?: string;
+  synthesize_speech?: boolean;
+}
+
+export interface ContentBlock {
+  type:
+    | 'heading'
+    | 'paragraph'
+    | 'bullet_list'
+    | 'numbered_steps'
+    | 'equation'
+    | 'chemical_equation'
+    | 'formula'
+    | 'table'
+    | 'example'
+    | 'definition'
+    | 'code'
+    | 'knowledge_check';
+  content?: string;
+  level?: number;
+  items?: string[];
+  latex?: string;
+  label?: string;
+  explanation?: string;
+  variables?: Record<string, string>;
+  reactants?: string;
+  products?: string;
+  title?: string;
+  problem?: string;
+  steps?: string[];
+  solution?: string;
+  term?: string;
+  definition?: string;
+  headers?: string[];
+  rows?: string[][];
+  code?: string;
+  language?: string;
+  question?: string;
+  hint?: string;
+  answer?: string;
+}
+
+export interface StructuredContent {
+  title?: string;
+  learning_objective?: string;
+  blocks: ContentBlock[];
+  speech_text?: string;
+}
+
+export interface AudioSectionMetadata {
+  section_index: number;
+  total_sections: number;
+  title: string;
+  audio_url?: string | null;
+  audio_id?: string | null;
+  speech_text?: string | null;
+  status: 'completed' | 'failed' | 'pending';
+}
+
+export interface TutorTurnResponse {
+  session_id: string;
+  turn_id: string;
+  workflow: string;
+  active_agent: string;
+  response_text: string;
+  structured_content?: StructuredContent;
+  speech_text?: string;
+  quiz_question?: Record<string, any>;
+  evaluation_result?: Record<string, any>;
+  performance_analysis?: Record<string, any>;
+  audio_url?: string;
+  audio_sections?: AudioSectionMetadata[];
+}
+
+export interface RegisterStudentRequest {
+  nickname: string;
+  education_level: 'school' | 'intermediate';
+  grade_or_year: number;
+  group_stream?: 'MPC' | 'BiPC' | null;
+  preferred_language?: string;
+  parent_acknowledged?: boolean;
+}
+
+export interface RegisterStudentResponse {
+  student_id: string;
+  nickname: string;
+  education_level: string;
+  grade_or_year: number;
+  group_stream?: string;
+  preferred_language: string;
+  access_token: string;
+  token_type: string;
+  recovery_code: string;
+  csrf_token: string;
+}
+
+export interface StudentLoginRequest {
+  student_id: string;
+  recovery_code?: string;
+  recovery_phrase?: string;
+}
+
+export interface StudentLoginResponse {
+  student_id: string;
+  nickname: string;
+  education_level: string;
+  grade_or_year: number;
+  group_stream?: string;
+  access_token: string;
+  token_type: string;
+  recovery_code: string;
+  recovery_phrase: string;
+  csrf_token: string;
+}
+
+export interface RefreshResponse {
+  access_token: string;
+  token_type: string;
+  csrf_token: string;
+}
+
+export interface SubjectProgress {
+  subject_id: string;
+  subject_name: string;
+  total_topics: number;
+  topics_attempted: number;
+  topics_mastered: number;
+  topics_needing_revision: number;
+  average_mastery: number;
+  average_mastery_percentage: number;
+}
+
+export interface WeakTopicProgress {
+  topic_id: string;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  subject_name: string;
+  mastery_score: number;
+  mastery_percentage: number;
+  practice_count: number;
+  needs_revision: boolean;
+}
+
+export interface RecentActivityProgress {
+  topic_id: string;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  subject_name: string;
+  mastery_score: number;
+  mastery_percentage: number;
+  practice_count: number;
+  last_practiced_at?: string | null;
+}
+
+export interface ProgressSummaryResponse {
+  student_id: string;
+  student_nickname: string;
+  education_level: string;
+  grade_or_year: number;
+  group_stream?: string | null;
+  overall_mastery: number;
+  overall_mastery_percentage: number;
+  total_curriculum_topics: number;
+  topics_attempted: number;
+  topics_mastered: number;
+  topics_needing_revision: number;
+  total_practice_count: number;
+  subject_breakdown: SubjectProgress[];
+  weak_topics: WeakTopicProgress[];
+  recent_activity: RecentActivityProgress[];
+}
+
+export interface TopicProgressItem {
+  topic_id: string;
+  subject_id: string;
+  subject_name: string;
+  chapter_number: number;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  section_name?: string | null;
+  mastery_score: number;
+  mastery_percentage: number;
+  practice_count: number;
+  needs_revision: boolean;
+  last_practiced_at?: string | null;
+  status: 'mastered' | 'in_progress' | 'not_started';
+}
+
+export interface TopicProgressListResponse {
+  student_id: string;
+  total_topics: number;
+  topics: TopicProgressItem[];
+}
+
+export interface EvaluationHistoryItem {
+  evaluation_id: string;
+  score: number;
+  score_percentage: number;
+  is_correct: boolean;
+  feedback_text: string;
+  misconceptions: string[];
+  evaluated_at?: string | null;
+}
+
+export interface TopicProgressDetailResponse {
+  topic_id: string;
+  subject_id: string;
+  subject_name?: string | null;
+  grade_or_year: number;
+  chapter_number: number;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  section_name?: string | null;
+  mastery_score: number;
+  mastery_percentage: number;
+  practice_count: number;
+  needs_revision: boolean;
+  last_practiced_at?: string | null;
+  status: 'mastered' | 'in_progress' | 'not_started';
+  recent_evaluations: EvaluationHistoryItem[];
+}
+
+export interface CurriculumTopic {
+  topic_id: string;
+  chapter_number: number;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  section_name?: string | null;
+  learning_objectives_json: string;
+  verified_formulas_json?: string | null;
+  concept_summary_json?: string | null;
+  source_board?: string | null;
+  translation_board?: string | null;
+}
+
+export interface CurriculumSubject {
+  subject_id: string;
+  subject_name: string;
+  source_board?: string | null;
+  textbook_edition?: string | null;
+  document_reference?: string | null;
+  topics: CurriculumTopic[];
+}
+
+export interface MyCurriculumResponse {
+  student_id: string;
+  education_level: string;
+  grade_or_year: number;
+  group_stream?: string | null;
+  curriculum: CurriculumSubject[];
+}
+
+export interface EnrolledSubjectItem {
+  subject_id: string;
+  subject_name: string;
+  topic_count: number;
+  source_board?: string | null;
+  textbook_edition?: string | null;
+  document_reference?: string | null;
+}
+
+export interface MySubjectsResponse {
+  student_id: string;
+  grade_or_year: number;
+  education_level: string;
+  group_stream?: string | null;
+  total_subjects: number;
+  subjects: EnrolledSubjectItem[];
+}
+
+export interface SubjectTopicsResponse {
+  student_id: string;
+  subject_id: string;
+  subject_name: string;
+  total_topics: number;
+  topics: CurriculumTopic[];
+}
+
+export interface SynthesizeResponse {
+  audio_id: string;
+  audio_url: string;
+  byte_size: number;
+  mime_type: string;
+}
+
+const BASE_URL = '/api/v1';
+
+export class ApiError extends Error {
+  status: number;
+  detail: string;
+
+  constructor(status: number, detail: string) {
+    super(`API Error ${status}: ${detail}`);
+    this.status = status;
+    this.detail = detail;
+    this.name = 'ApiError';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Client Storage & Auth State Management
+// ---------------------------------------------------------------------------
+
+export type AuthChangeListener = (auth: StudentAuthContext | null) => void;
+const authChangeListeners = new Set<AuthChangeListener>();
+
+export function onAuthChange(listener: AuthChangeListener): () => void {
+  authChangeListeners.add(listener);
+  return () => {
+    authChangeListeners.delete(listener);
+  };
+}
+
+export function notifyAuthChange(auth: StudentAuthContext | null): void {
+  authChangeListeners.forEach((listener) => {
+    try {
+      listener(auth);
+    } catch {}
+  });
+}
+
+export function getStoredAuth(): StudentAuthContext {
+  if (typeof window === 'undefined') return {};
+  return {
+    token: localStorage.getItem('tutor_access_token') || undefined,
+    csrfToken: localStorage.getItem('tutor_csrf_token') || undefined,
+  };
+}
+
+export function setStoredAuth(auth: { token: string; csrfToken: string }): void {
+  if (typeof window !== 'undefined') {
+    localStorage.setItem('tutor_access_token', auth.token);
+    localStorage.setItem('tutor_csrf_token', auth.csrfToken);
+  }
+  notifyAuthChange(auth);
+}
+
+export function clearStoredAuth(): void {
+  if (typeof window !== 'undefined') {
+    localStorage.removeItem('tutor_access_token');
+    localStorage.removeItem('tutor_csrf_token');
+    localStorage.removeItem('tutor_student_profile');
+  }
+  notifyAuthChange(null);
+}
+
+export function isTokenExpired(token?: string, bufferSeconds = 30): boolean {
+  if (!token || typeof token !== 'string') return true;
+  try {
+    const parts = token.split('.');
+    if (parts.length !== 3) return true;
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const jsonPayload = decodeURIComponent(
+      atob(base64)
+        .split('')
+        .map((c) => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2))
+        .join('')
+    );
+    const payload = JSON.parse(jsonPayload);
+    if (!payload.exp) return false;
+    const nowSec = Math.floor(Date.now() / 1000);
+    return payload.exp <= nowSec + bufferSeconds;
+  } catch {
+    return true;
+  }
+}
+
+function getCsrfTokenFromCookie(): string | undefined {
+  if (typeof document === 'undefined') return undefined;
+  const match = document.cookie.match(/(?:^|;\s*)csrf_token=([^;]+)/);
+  return match ? decodeURIComponent(match[1]) : undefined;
+}
+
+function buildHeaders(auth?: StudentAuthContext, isJson = true): HeadersInit {
+  const headers: Record<string, string> = {};
+  if (isJson) {
+    headers['Content-Type'] = 'application/json';
+  }
+  if (auth?.token) {
+    headers['Authorization'] = `Bearer ${auth.token}`;
+  }
+  const csrf = auth?.csrfToken || getCsrfTokenFromCookie();
+  if (csrf) {
+    headers['x-csrf-token'] = csrf;
+  }
+  return headers;
+}
+
+// ---------------------------------------------------------------------------
+// Single-Flight Token Refresh
+// ---------------------------------------------------------------------------
+
+let refreshPromise: Promise<RefreshResponse> | null = null;
+
+export async function refreshTokens(): Promise<RefreshResponse> {
+  if (refreshPromise) {
+    return refreshPromise;
+  }
+
+  refreshPromise = (async () => {
+    try {
+      const stored = getStoredAuth();
+      const csrf = stored.csrfToken || getCsrfTokenFromCookie();
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+      };
+      if (csrf) {
+        headers['x-csrf-token'] = csrf;
+      }
+
+      const response = await fetch(`${BASE_URL}/auth/refresh`, {
+        method: 'POST',
+        headers,
+        credentials: 'include',
+      });
+
+      if (!response.ok) {
+        let detail = response.statusText;
+        try {
+          const errJson = await response.json();
+          detail = errJson.detail || detail;
+        } catch {}
+        // Refresh session expired or revoked: purge stale credentials
+        clearStoredAuth();
+        throw new ApiError(response.status, detail);
+      }
+
+      const data: RefreshResponse = await response.json();
+      setStoredAuth({ token: data.access_token, csrfToken: data.csrf_token });
+      return data;
+    } finally {
+      refreshPromise = null;
+    }
+  })();
+
+  return refreshPromise;
+}
+
+// ---------------------------------------------------------------------------
+// Centralized Authenticated Fetch Wrapper
+// ---------------------------------------------------------------------------
+
+export interface FetchWithAuthOptions extends RequestInit {
+  auth?: StudentAuthContext;
+  isJson?: boolean;
+}
+
+export async function fetchWithAuth(
+  url: string,
+  options: FetchWithAuthOptions = {}
+): Promise<Response> {
+  const { auth, isJson = true, ...fetchInit } = options;
+
+  // Resolve active auth: prefer explicit auth object, fallback to localStorage
+  const stored = getStoredAuth();
+  const currentAuth: StudentAuthContext = {
+    token: auth?.token ?? stored.token,
+    csrfToken: auth?.csrfToken ?? stored.csrfToken,
+  };
+
+  const initialHeaders = {
+    ...buildHeaders(currentAuth, isJson),
+    ...((fetchInit.headers as Record<string, string>) || {}),
+  };
+
+  const initialResponse = await fetch(url, {
+    ...fetchInit,
+    headers: initialHeaders,
+    credentials: 'include',
+  });
+
+  // If response is not 401 or this is already the refresh endpoint, return directly
+  if (initialResponse.status !== 401 || url.includes('/auth/refresh')) {
+    return initialResponse;
+  }
+
+  // Inspect error payload to distinguish expired access token from unrelated 401s
+  let detail = '';
+  try {
+    const clone = initialResponse.clone();
+    const errJson = await clone.json();
+    detail = errJson.detail || '';
+  } catch {}
+
+  const isExpired = detail.toLowerCase().includes('expired');
+  if (!isExpired) {
+    // Unrelated authorization failure (e.g. invalid signature, account deactivated, revoked) -> do not retry
+    return initialResponse;
+  }
+
+  // Attempt single-flight token refresh
+  let refreshed: RefreshResponse;
+  try {
+    refreshed = await refreshTokens();
+  } catch {
+    // Refresh failed (refresh token expired/revoked) -> return initial 401 response
+    return initialResponse;
+  }
+
+  // Update caller's auth reference if supplied
+  if (auth) {
+    auth.token = refreshed.access_token;
+    auth.csrfToken = refreshed.csrf_token;
+  }
+
+  // Retry the original request exactly once with new access token and CSRF token
+  const retryAuth: StudentAuthContext = {
+    token: refreshed.access_token,
+    csrfToken: refreshed.csrf_token,
+  };
+
+  const retryHeaders = {
+    ...buildHeaders(retryAuth, isJson),
+    ...((fetchInit.headers as Record<string, string>) || {}),
+  };
+
+  return fetch(url, {
+    ...fetchInit,
+    headers: retryHeaders,
+    credentials: 'include',
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Pipeline API Methods
+// ---------------------------------------------------------------------------
+
+export async function uploadAudio(
+  audioBlob: Blob,
+  fileName = 'recording.wav',
+  transcribe = false,
+  auth?: StudentAuthContext
+): Promise<AudioUploadResponse> {
+  const MAX_SIZE = 5 * 1024 * 1024; // 5MB
+  if (audioBlob.size > MAX_SIZE) {
+    throw new ApiError(413, `Audio recording exceeds 5MB size limit (${(audioBlob.size / 1024 / 1024).toFixed(2)}MB).`);
+  }
+
+  const formData = new FormData();
+  formData.append('file', audioBlob, fileName);
+
+  const url = `${BASE_URL}/audio/upload${transcribe ? '?transcribe=true' : ''}`;
+  const response = await fetchWithAuth(url, {
+    method: 'POST',
+    body: formData,
+    auth,
+    isJson: false,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function transcribeAudio(
+  audioId: string,
+  auth?: StudentAuthContext
+): Promise<TranscribeResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/audio/${audioId}/transcribe`, {
+    method: 'POST',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function executeTutorTurn(
+  request: TutorTurnRequest,
+  auth?: StudentAuthContext
+): Promise<TutorTurnResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/turn`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(request),
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function synthesizeSpeech(
+  text: string,
+  language = 'te-IN',
+  auth?: StudentAuthContext
+): Promise<SynthesizeResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/audio/synthesize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ text, language }),
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function fetchAuthenticatedAudio(
+  audioUrl: string,
+  auth?: StudentAuthContext
+): Promise<Blob> {
+  const response = await fetchWithAuth(audioUrl, {
+    method: 'GET',
+    auth,
+    isJson: false,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.blob();
+}
+
+export async function registerStudent(
+  req: RegisterStudentRequest
+): Promise<RegisterStudentResponse> {
+  const response = await fetch(`${BASE_URL}/auth/register`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  const res: RegisterStudentResponse = await response.json();
+  setStoredAuth({ token: res.access_token, csrfToken: res.csrf_token });
+  return res;
+}
+
+export async function loginStudent(
+  req: StudentLoginRequest
+): Promise<StudentLoginResponse> {
+  const response = await fetch(`${BASE_URL}/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(req),
+    credentials: 'include',
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  const res: StudentLoginResponse = await response.json();
+  setStoredAuth({ token: res.access_token, csrfToken: res.csrf_token });
+  return res;
+}
+
+export async function logoutStudent(
+  auth?: StudentAuthContext
+): Promise<{ detail: string }> {
+  try {
+    const response = await fetchWithAuth(`${BASE_URL}/auth/logout`, {
+      method: 'POST',
+      auth,
+      isJson: true,
+    });
+    if (!response.ok) {
+      let detail = response.statusText;
+      try {
+        const errJson = await response.json();
+        detail = errJson.detail || detail;
+      } catch {}
+      throw new ApiError(response.status, detail);
+    }
+    return response.json();
+  } finally {
+    clearStoredAuth();
+  }
+}
+
+export async function getProgressSummary(
+  auth?: StudentAuthContext
+): Promise<ProgressSummaryResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/progress/summary`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function getTopicProgressList(
+  auth?: StudentAuthContext
+): Promise<TopicProgressListResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/progress/topics`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function getTopicProgressDetail(
+  topicId: string,
+  auth?: StudentAuthContext
+): Promise<TopicProgressDetailResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/progress/topics/${topicId}`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function getMyCurriculum(
+  auth?: StudentAuthContext
+): Promise<MyCurriculumResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/my-curriculum`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function getMySubjects(
+  auth?: StudentAuthContext
+): Promise<MySubjectsResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/subjects`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+
+export async function getSubjectTopics(
+  subjectId: string,
+  auth?: StudentAuthContext
+): Promise<SubjectTopicsResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/subjects/${subjectId}/topics`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+export interface MisconceptionItem {
+  id: string;
+  topic_id: string;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  concept_key: string;
+  title: string;
+  description: string;
+  category: string;
+  occurrence_count: number;
+  status: 'active' | 'resolved' | 'revisiting';
+  confidence_score: number;
+  first_detected_at: string;
+  last_observed_at: string;
+  resolved_at?: string | null;
+  resolution_evidence?: string | null;
+}
+
+export interface MisconceptionsResponse {
+  student_id: string;
+  total_active: number;
+  total_resolved: number;
+  active_misconceptions: MisconceptionItem[];
+  resolved_misconceptions: MisconceptionItem[];
+}
+
+export interface RevisionScheduleItem {
+  topic_id: string;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  chapter_number?: number;
+  mastery_score: number;
+  mastery_percentage: number;
+  practice_count: number;
+  retention_interval_days: number;
+  successful_recalls: number;
+  needs_revision: boolean;
+  next_review_due_at?: string | null;
+  last_reviewed_at?: string | null;
+  days_overdue: number;
+}
+
+export interface RevisionScheduleResponse {
+  student_id: string;
+  total_due: number;
+  total_upcoming: number;
+  due_topics: RevisionScheduleItem[];
+  upcoming_topics: RevisionScheduleItem[];
+}
+
+export interface LearnerPreferences {
+  student_id?: string;
+  preferred_language: string;
+  explanation_depth: string;
+  learning_style: string;
+  revision_style: string;
+  is_explicit?: boolean;
+  updated_at?: string;
+}
+
+export interface UpdateLearnerPreferencesRequest {
+  preferred_language?: string;
+  explanation_depth?: string;
+  learning_style?: string;
+  revision_style?: string;
+}
+
+export async function getMisconceptions(
+  topicId?: string,
+  auth?: StudentAuthContext
+): Promise<MisconceptionsResponse> {
+  const url = topicId
+    ? `${BASE_URL}/progress/misconceptions?topic_id=${encodeURIComponent(topicId)}`
+    : `${BASE_URL}/progress/misconceptions`;
+  const response = await fetchWithAuth(url, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+export async function getRevisionSchedule(
+  auth?: StudentAuthContext
+): Promise<RevisionScheduleResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/progress/revision-schedule`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+export async function getLearnerPreferences(
+  auth?: StudentAuthContext
+): Promise<LearnerPreferences> {
+  const response = await fetchWithAuth(`${BASE_URL}/progress/preferences`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+export async function updateLearnerPreferences(
+  prefs: UpdateLearnerPreferencesRequest,
+  auth?: StudentAuthContext
+): Promise<LearnerPreferences> {
+  const response = await fetchWithAuth(`${BASE_URL}/progress/preferences`, {
+    method: 'PUT',
+    auth,
+    body: JSON.stringify(prefs),
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}

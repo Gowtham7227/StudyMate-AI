@@ -1,0 +1,28 @@
+{
+  "manifest_version": 3,
+  "name": "Gnani AI Student Tutor",
+  "version": "1.0.0",
+  "description": "Voice-first AI Tutor side panel for school and intermediate students.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAy1CDxSlfLsEWbe53CKq6iQFuLR4fk0yImMoI16pzJre7F2MtZL/V4B5rBM5OglJ8+s/PA0keriI0r1fWy7yyNkhTFI6XP/SwZ4SqUfbbALrMikt0M3292UYQHGWT0pE1g6Z90D52jOlT6o7N3xucBQ32+BrSgjJ9oZ58gbnWnVPEG9mloelb4nKnMCiZmF1mlNMecoiO8tSo2m5GKwuKOflZS023rwFdvBwb2Po9Ao2lMKOucVRbOCJBKE0bdbIYwv1MLxW1V/sHvt1ABnxtcqbhy4rKfOUzhPBL1hkowFJXIm/cSQzY/AIU/RSJ4sIkTkpYHxZW8b8ShNnd+UCUAQIDAQAB",
+  "permissions": [
+    "sidePanel",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://localhost:8000/*",
+    "http://127.0.0.1:8000/*",
+    "http://localhost:8008/*",
+    "http://127.0.0.1:8008/*"
+  ],
+  "action": {
+    "default_title": "AI Student Tutor",
+    "default_popup": "popup/index.html"
+  },
+  "side_panel": {
+    "default_path": "sidepanel/index.html"
+  },
+  "background": {
+    "service_worker": "background/service_worker.js",
+    "type": "module"
+  }
+}

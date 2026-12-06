@@ -1,0 +1,210 @@
+from typing import Optional, Dict, Any
+from pydantic import BaseModel, Field
+from backend.app.agents.state import AgentState, record_agent_trace
+from backend.app.schemas.educational_content import ContentBlock
+from backend.app.services.speech_cleaner import clean_text_for_speech
+
+class QuizQuestionSchema(BaseModel):
+    question_text: str = Field(description="Clear quiz question preserving standard LaTeX math notation ($...$) where appropriate")
+    expected_answer: str = Field(description="Accurate, verified answer or numerical result with LaTeX notation and units")
+    speech_text: Optional[str] = Field(default=None, description="Spoken-friendly question text for Gnani Timbre voice TTS without raw LaTeX")
+    hint: str = Field(description="Helpful guiding hint without giving away the exact answer")
+    difficulty: str = Field(description="Difficulty level: easy, medium, or challenging")
+
+QUIZ_AGENT_SYSTEM_INSTRUCTION = """
+You are a specialized Quiz Examiner for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
+Rules:
+1. Generate exactly one syllabus-grounded question based strictly on the provided verified formulas and learning objectives.
+2. In question_text, preserve standard LaTeX mathematical and scientific equations ($$...$$ or $...$) for proper visual rendering.
+3. In speech_text, provide a clean natural-language spoken version for Gnani Timbre voice TTS without raw LaTeX backslashes or symbols.
+4. Keep the expected answer concise, with step calculation or exact formula notation.
+5. Ensure the difficulty is tailored to the student's enrolled grade and stream.
+6. Provide a constructive hint that guides the student's thinking.
+"""
+
+class QuizAgent:
+    """
+    Quiz Agent:
+    - Generates syllabus-grounded, single-concept quiz questions with LaTeX preservation.
+    - Separates visual question representation from TTS speech text.
+    - Validates output using structured Pydantic schema.
+    - Strictly checks LLM call budget before invoking the LLM service.
+    """
+
+    def __init__(self, llm_service: Optional[object] = None):
+        self.llm_service = llm_service
+
+    async def execute(self, state: AgentState) -> AgentState:
+        hops = state.get("hop_count", 0) + 1
+        state["hop_count"] = hops
+        state["current_agent"] = "quiz_agent"
+
+        topic = state.get("active_topic_name", "General Science")
+        formulas = state.get("verified_formulas_json", "None")
+
+        # Adapt difficulty based on performance analysis or mastery
+        perf = state.get("performance_analysis") or {}
+        mastery = float(perf.get("new_mastery", state.get("current_mastery", 0.5)))
+        if perf.get("recommended_difficulty"):
+            target_diff = perf["recommended_difficulty"]
+        elif mastery >= 0.8:
+            target_diff = "challenging"
+        elif mastery < 0.5:
+            target_diff = "easy"
+        else:
+            target_diff = "medium"
+
+        # Check LLM budget BEFORE making an LLM call
+        call_count = state.get("llm_call_count", 0)
+        max_budget = state.get("max_llm_budget", 1)
+        if call_count >= max_budget:
+            # Deterministic budget-limit fallback question
+            fallback_q = {
+                "question_text": f"What is the standard formula used in {topic}?",
+                "expected_answer": formulas,
+                "speech_text": f"What is the standard formula used in {topic}?",
+                "hint": "Check your textbook summary section.",
+                "difficulty": target_diff,
+            }
+            state["quiz_question"] = fallback_q
+            state["final_response"] = f"### ❓ ప్రశ్న (Question)\n{fallback_q['question_text']}\n\n*సూచన (Hint):* {fallback_q['hint']}"
+            state["visual_content"] = state["final_response"]
+            state["speech_text"] = fallback_q["speech_text"]
+            state["structured_content"] = {
+                "title": topic,
+                "blocks": [
+                    ContentBlock(
+                        type="knowledge_check",
+                        question=fallback_q["question_text"],
+                        hint=fallback_q["hint"],
+                        answer=fallback_q["expected_answer"],
+                    ).model_dump()
+                ],
+            }
+            record_agent_trace(
+                state=state,
+                agent_name="quiz_agent",
+                outcome="budget_exhausted_fallback",
+                handoff_reason="Budget limit reached; returned deterministic fallback quiz question",
+            )
+            return state
+
+        student_ctx = state.get("student_context") or {}
+        tier = student_ctx.get("education_level", "school")
+        grade = student_ctx.get("grade_or_year", 10)
+        stream = student_ctx.get("group_stream", "")
+        lang = student_ctx.get("preferred_language", "te-IN")
+
+        objectives = state.get("learning_objectives_json", "None")
+        active_miscs = state.get("active_misconceptions") or []
+        misc_focus = ""
+        if active_miscs:
+            misc_desc = active_miscs[0].get("description", active_miscs[0].get("title", ""))
+            misc_focus = f"\nTargeted Diagnostic Focus (test student's understanding against known misconception): {misc_desc}\n"
+
+        prompt = (
+            f"Generate one syllabus-grounded quiz question for a {tier} grade {grade} student ({stream}).\n"
+            f"Active Topic: {topic}.\n"
+            f"Verified Formulas: {formulas}.\n"
+            f"Learning Objectives: {objectives}.\n"
+            f"Target Difficulty: {target_diff}.\n"
+            f"Language: {lang}.\n"
+            f"{misc_focus}\n"
+            "Format the question with LaTeX math ($...$) if it contains equations. "
+            "Provide natural speech text for voice synthesis without raw LaTeX."
+        )
+
+        try:
+            if self.llm_service:
+                state["llm_call_count"] = call_count + 1
+                res = await self.llm_service.generate(
+                    prompt=prompt,
+                    system_instruction=QUIZ_AGENT_SYSTEM_INSTRUCTION,
+                    temperature=0.4,
+                    json_schema=QuizQuestionSchema,
+                )
+                if res.parsed_json and isinstance(res.parsed_json, QuizQuestionSchema):
+                    q_data = res.parsed_json.model_dump()
+                else:
+                    q_data = {
+                        "question_text": res.content,
+                        "expected_answer": "Verified formula",
+                        "speech_text": clean_text_for_speech(res.content),
+                        "hint": "Think about the key principles.",
+                        "difficulty": target_diff,
+                    }
+                if not q_data.get("speech_text"):
+                    q_data["speech_text"] = clean_text_for_speech(q_data["question_text"])
+
+                state["quiz_question"] = q_data
+                state["final_response"] = f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n*సూచన (Hint):* {q_data['hint']}"
+                state["visual_content"] = state["final_response"]
+                state["speech_text"] = q_data["speech_text"]
+                state["structured_content"] = {
+                    "title": topic,
+                    "blocks": [
+                        ContentBlock(
+                            type="knowledge_check",
+                            question=q_data["question_text"],
+                            hint=q_data["hint"],
+                            answer=q_data["expected_answer"],
+                        ).model_dump()
+                    ],
+                }
+                record_agent_trace(
+                    state=state,
+                    agent_name="quiz_agent",
+                    outcome="quiz_generated",
+                    handoff_reason=f"Generated {target_diff} question for {topic}",
+                )
+            else:
+                q_data = {
+                    "question_text": f"State the core mathematical relationship of {topic}.",
+                    "expected_answer": formulas,
+                    "speech_text": f"State the core mathematical relationship of {topic}.",
+                    "hint": "Refer to the chapter summary.",
+                    "difficulty": target_diff,
+                }
+                state["quiz_question"] = q_data
+                state["final_response"] = f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n*సూచన (Hint):* {q_data['hint']}"
+                state["visual_content"] = state["final_response"]
+                state["speech_text"] = q_data["speech_text"]
+                state["structured_content"] = {
+                    "title": topic,
+                    "blocks": [
+                        ContentBlock(
+                            type="knowledge_check",
+                            question=q_data["question_text"],
+                            hint=q_data["hint"],
+                            answer=q_data["expected_answer"],
+                        ).model_dump()
+                    ],
+                }
+                record_agent_trace(
+                    state=state,
+                    agent_name="quiz_agent",
+                    outcome="deterministic_template",
+                    handoff_reason=f"No LLM service; returned default question for {topic}",
+                )
+        except Exception as e:
+            state["error"] = f"QuizAgent error: {e}"
+            q_fallback = {
+                "question_text": f"State the primary formula of {topic}.",
+                "expected_answer": formulas,
+                "speech_text": f"State the primary formula of {topic}.",
+                "hint": "Recall the fundamental equation.",
+                "difficulty": "easy",
+            }
+            state["quiz_question"] = q_fallback
+            state["final_response"] = f"### ❓ ప్రశ్న: {q_fallback['question_text']}"
+            state["visual_content"] = state["final_response"]
+            state["speech_text"] = q_fallback["speech_text"]
+            record_agent_trace(
+                state=state,
+                agent_name="quiz_agent",
+                outcome="error",
+                error=str(e),
+                handoff_reason="Exception caught during quiz generation",
+            )
+
+        return state

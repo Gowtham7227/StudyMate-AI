@@ -1,0 +1,29 @@
+# ==============================================================================
+# AI Student Tutor Backend — Optional Production Infrastructure Dependencies
+# ==============================================================================
+# Extends core runtime dependencies for multi-worker PostgreSQL, Redis, S3, and Linux ASGI deployments.
+-r requirements.txt
+
+# IMPORTANT:
+# None of the optional infrastructure packages below are installed in the current
+# workspace .venv. Exact pinned versions must be resolved and locked cleanly in an
+# authorized container/CI build environment rather than guessed offline.
+#
+# 1. PostgreSQL Async/Sync Drivers & Schema Tooling (see backend/app/db/migrations/ALEMBIC_BLOCKER.md)
+#    Required for DATABASE_URL=postgresql+asyncpg://... and JOB_COORDINATOR_MODE=postgres
+#    Minimum compatibility guidance:
+#      asyncpg>=0.29
+#      psycopg[binary]>=3.1
+#      alembic>=1.13
+#
+# 2. Redis Client (required once Redis-backed distributed adapters are provisioned)
+#    Target adapters: VOICE_COORDINATOR_MODE=redis, PROVIDER_HEALTH_MODE=redis,
+#                     JOB_COORDINATOR_MODE=redis, distributed rate limiting
+#      redis
+#
+# 3. S3-Compatible Object Storage SDK (required for AUDIO_STORAGE_PROVIDER=s3|minio|r2)
+#      boto3
+#
+# 4. Linux ASGI Server Performance Extras (recommended for multi-worker Uvicorn containers)
+#      httptools
+#      uvloop

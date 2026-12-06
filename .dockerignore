@@ -1,0 +1,64 @@
+# ==============================================================================
+# Docker Build Context Exclusions
+# Keeps images minimal, reproducible, and free of secrets, DBs, or host artifacts.
+# ==============================================================================
+
+# Version Control
+.git
+.gitignore
+
+# Virtual Environments & Host Dependencies
+.venv/
+venv/
+env/
+node_modules/
+frontend/node_modules/
+
+# Secrets, Credentials & Environment Files (NEVER bake into image layers)
+.env
+.env.*
+*.env
+!.env.example
+!.env.prod.example
+secrets/
+*.pem
+*.key
+*.crt
+*.p12
+
+# Local SQLite Databases, WAL/SHM & Backups
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+backend/tutor_app.db*
+backend/backups/
+backend/recovery_test/
+
+# Runtime Temp Audio, Uploads, Logs & Scratch
+scratch/
+logs/
+*.log
+*.wav
+tmp/
+uploads/
+dist_extension/
+
+# Caches & Build/Test Outputs
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+frontend/dist/
+frontend/coverage/
+extension/sidepanel/dist/
+
+# Legacy Root CLI / Ad-Hoc Test Scripts (not part of backend container)
+test_*.py
+mic_to_text.py
+voice_assistant.py

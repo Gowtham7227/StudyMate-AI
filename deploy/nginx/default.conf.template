@@ -1,0 +1,172 @@
+# ==============================================================================
+# AI Student Tutor — Reverse Proxy Nginx Template (HTTPS + REST + WSS Voice)
+# ==============================================================================
+# Designed for official `nginx:alpine` `/etc/nginx/templates/default.conf.template`
+# envsubst rendering, or manual variable substitution before container boot.
+#
+# Variables:
+#   SERVER_NAME       - Public hostname (e.g. tutor.example.com)
+#   BACKEND_UPSTREAM  - FastAPI backend upstream (e.g. api:8000)
+#   FRONTEND_UPSTREAM - Frontend SPA upstream (e.g. frontend:80)
+#
+# Proxy Trust Alignment:
+#   Ensure the reverse proxy container/subnet CIDR is listed in backend
+#   `TRUSTED_PROXY_IPS` and Uvicorn `FORWARDED_ALLOW_IPS` so rate limiting
+#   (`resolve_client_ip`) extracts the real student client IP accurately.
+
+map $http_upgrade $connection_upgrade {
+    default upgrade;
+    ''      close;
+}
+
+upstream backend_api {
+    server ${BACKEND_UPSTREAM};
+    keepalive 32;
+}
+
+upstream frontend_spa {
+    server ${FRONTEND_UPSTREAM};
+    keepalive 16;
+}
+
+# HTTP -> HTTPS Redirect
+server {
+    listen 80;
+    server_name ${SERVER_NAME};
+    server_tokens off;
+
+    # Allow local proxy container liveness checks over HTTP loopback if needed
+    location = /nginx-health {
+        access_log off;
+        return 200 "ok\n";
+        add_header Content-Type text/plain;
+    }
+
+    location / {
+        return 301 https://$host$request_uri;
+    }
+}
+
+# Primary HTTPS / WSS Edge Server
+server {
+    listen 443 ssl;
+    http2 on;
+    server_name ${SERVER_NAME};
+    server_tokens off;
+
+    # --------------------------------------------------------------------------
+    # TLS Termination Placeholders (mount real certs via external secret/volume;
+    # NEVER bake real certificates or private keys into git or Docker images)
+    # --------------------------------------------------------------------------
+    ssl_certificate     /etc/nginx/certs/fullchain.pem;
+    ssl_certificate_key /etc/nginx/certs/privkey.pem;
+    ssl_protocols       TLSv1.2 TLSv1.3;
+    ssl_prefer_server_ciphers off;
+    ssl_session_timeout 1d;
+    ssl_session_cache   shared:SSL:10m;
+    ssl_session_tickets off;
+
+    # Matches backend MAX_AUDIO_SIZE_BYTES (5 MB) + multipart framing overhead
+    client_max_body_size 10m;
+
+    # Defense-in-depth edge security headers (alongside FastAPI SecurityHeadersMiddleware)
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    add_header X-Content-Type-Options "nosniff" always;
+    add_header X-Frame-Options "DENY" always;
+    add_header Referrer-Policy "strict-origin-when-cross-origin" always;
+
+    # --------------------------------------------------------------------------
+    # Liveness & Readiness Probes (no caching, short timeouts)
+    # --------------------------------------------------------------------------
+    location = /api/v1/health/live {
+        access_log off;
+        proxy_pass http://backend_api;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 5s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /api/v1/health/ready {
+        proxy_pass http://backend_api;
+        proxy_http_version 1.1;
+        proxy_next_upstream off;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 5s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    location = /api/v1/health {
+        access_log off;
+        proxy_pass http://backend_api;
+        proxy_http_version 1.1;
+        proxy_connect_timeout 3s;
+        proxy_read_timeout 5s;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+
+    # --------------------------------------------------------------------------
+    # Full-Duplex Voice WebSocket Gateway (/api/v1/voice/stream)
+    # --------------------------------------------------------------------------
+    location = /api/v1/voice/stream {
+        proxy_pass http://backend_api;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection $connection_upgrade;
+
+        # Preserve origin & forwarded client identity for WS Origin check & TRUSTED_PROXY_IPS
+        proxy_set_header Host $http_host;
+        proxy_set_header Origin $http_origin;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+
+        # Long-lived full-duplex voice sessions & low-latency frame delivery
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 3600s;
+        proxy_send_timeout 3600s;
+        proxy_buffering off;
+        proxy_request_buffering off;
+    }
+
+    # --------------------------------------------------------------------------
+    # REST API Proxy (/api/*)
+    # --------------------------------------------------------------------------
+    location /api/ {
+        proxy_pass http://backend_api;
+        proxy_http_version 1.1;
+
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-Host $http_host;
+
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 60s;
+        proxy_send_timeout 60s;
+        proxy_buffering off;
+    }
+
+    # --------------------------------------------------------------------------
+    # Frontend React/Vite SPA Static Assets
+    # --------------------------------------------------------------------------
+    location / {
+        proxy_pass http://frontend_spa;
+        proxy_http_version 1.1;
+        proxy_set_header Host $http_host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        proxy_set_header X-Forwarded-Proto $scheme;
+    }
+}

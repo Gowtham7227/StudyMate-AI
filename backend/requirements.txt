@@ -1,0 +1,37 @@
+# ==============================================================================
+# AI Student Tutor Backend — Direct Runtime Dependencies
+# ==============================================================================
+# Audited directly from backend/app/ imports and installed .venv metadata.
+# Transitive dependencies are intentionally omitted to keep direct pins clear.
+#
+# Separation of manifests:
+#   - backend/requirements.txt      : Core FastAPI API & WebSocket gateway runtime
+#   - backend/requirements-dev.txt  : Test runner, HTTP test client, and scripts
+#   - backend/requirements-prod.txt : Optional PostgreSQL / Redis / S3 production drivers
+#   - ../requirements.txt           : Root CLI-only voice assistant deps (sounddevice, soundfile, numpy)
+
+# Web / ASGI Framework & Transport
+fastapi==0.162.7
+starlette==1.10.0
+uvicorn==0.54.0
+websockets==17.4
+python-multipart==0.0.33
+pydantic==2.14.3
+python-dotenv==1.2.4
+
+# Database & Async ORM Runtime (SQLite local dev/test driver)
+SQLAlchemy==2.1.8
+aiosqlite==0.22.1
+greenlet==3.5.6
+
+# Security & Cryptography (Argon2id + AES-256-GCM)
+cryptography==50.0.2
+
+# Multi-Agent Orchestration & AI / Speech SDKs
+langgraph==1.2.22
+langchain-core==1.8.0
+google-genai==3.3.0
+gnani-vachana==0.9.0
+
+# Audio Transcoding Wrapper (used by backend/app/services/audio_converter.py)
+imageio-ffmpeg==0.8.1
