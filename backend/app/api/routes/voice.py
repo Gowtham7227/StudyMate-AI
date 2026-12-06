@@ -11,6 +11,7 @@ from dataclasses import dataclass
 import datetime
 import json
 import logging
+import threading
 import uuid
 from typing import Optional, Dict, Any, Callable, Tuple, List, Union, AsyncIterator
 
@@ -174,6 +175,7 @@ class _ActiveVoiceConnection:
 
 _active_voice_sessions: Dict[Tuple[str, str], WebSocket] = {}
 _active_voice_connections: Dict[WebSocket, _ActiveVoiceConnection] = {}
+_connections_lock = threading.Lock()
 _sessions_lock = asyncio.Lock()
 _voice_coordinator: VoiceSessionCoordinator = LocalVoiceSessionCoordinator()
 
@@ -214,20 +216,34 @@ async def drain_active_voice_sessions(timeout: float = 10.0) -> int:
     `websocket.receive()` calls, and wait up to `timeout` seconds for every
     session's `finally:` cleanup (shielded DB commits & lease release) to settle.
     """
-    async with _sessions_lock:
-        entries = list(_active_voice_connections.values())
+    with _connections_lock:
+        snapshot = list(_active_voice_connections.items())
+        entries: List[_ActiveVoiceConnection] = []
+        for ws_obj, entry in snapshot:
+            is_finished = entry.done_event.is_set() or (
+                entry.endpoint_task is not None and entry.endpoint_task.done()
+            )
+            is_connected = getattr(ws_obj, "client_state", None) == WebSocketState.CONNECTED
+            if is_finished or not is_connected:
+                # Prune stale/disconnected entries so they cannot leak or be double-counted.
+                _active_voice_connections.pop(ws_obj, None)
+                continue
+            if not entry.shutdown_event.is_set():
+                entry.shutdown_event.set()
+                entries.append(entry)
 
     if not entries:
         return 0
 
+    closed_count = 0
     for entry in entries:
-        entry.shutdown_event.set()
         if entry.websocket.client_state == WebSocketState.CONNECTED:
             try:
                 await entry.websocket.close(
                     code=status.WS_1001_GOING_AWAY,
                     reason="Server shutting down",
                 )
+                closed_count += 1
             except Exception:
                 pass
 
@@ -252,7 +268,7 @@ async def drain_active_voice_sessions(timeout: float = 10.0) -> int:
             await asyncio.wait_for(asyncio.gather(*waiters, return_exceptions=True), timeout=budget)
         except asyncio.TimeoutError:
             logger.warning("Timed out after %.2fs waiting for %d voice session(s) to finish cleanup.", budget, len(waiters))
-    return len(entries)
+    return closed_count
 
 
 async def _authenticate_token(token: str, db: Optional[AsyncSession] = None) -> Optional[str]:
@@ -2103,7 +2119,7 @@ async def voice_stream_endpoint(
         done_event=asyncio.Event(),
         endpoint_task=asyncio.current_task(),
     )
-    async with _sessions_lock:
+    with _connections_lock:
         _active_voice_connections[websocket] = conn_entry
 
     student_id: Optional[str] = None
@@ -2193,9 +2209,13 @@ async def voice_stream_endpoint(
         # Enforce session uniqueness per (student_id, session_id) via coordinator lease + local socket registry
         session_key = (student_id, session_id)
         async with _sessions_lock:
-            if session_key in _active_voice_sessions:
-                existing_ws = _active_voice_sessions[session_key]
-                if existing_ws.client_state == WebSocketState.CONNECTED:
+            with _connections_lock:
+                existing_ws = _active_voice_sessions.get(session_key)
+                is_existing_connected = (
+                    existing_ws is not None
+                    and existing_ws.client_state == WebSocketState.CONNECTED
+                )
+            if is_existing_connected:
                     logger.warning(
                         "Duplicate WebSocket connection for student %s session %s rejected.",
                         student_id, session_id,
@@ -2216,7 +2236,8 @@ async def voice_stream_endpoint(
                 )
                 await websocket.close(code=status.WS_1008_POLICY_VIOLATION)
                 return
-            _active_voice_sessions[session_key] = websocket
+            with _connections_lock:
+                _active_voice_sessions[session_key] = websocket
 
         await websocket.send_text(
             AuthSuccessEvent(student_id=student_id, session_id=session_id).model_dump_json()
@@ -2239,18 +2260,18 @@ async def voice_stream_endpoint(
         entered_stream_loop = True
     finally:
         if not entered_stream_loop:
-            if session_lease is not None:
-                try:
-                    await coordinator.release_lease(session_lease)
-                except Exception:
-                    pass
-            if student_id and session_id:
-                async with _sessions_lock:
-                    if _active_voice_sessions.get((student_id, session_id)) is websocket:
+            try:
+                if session_lease is not None:
+                    try:
+                        await coordinator.release_lease(session_lease)
+                    except Exception:
+                        pass
+            finally:
+                with _connections_lock:
+                    if student_id and session_id and _active_voice_sessions.get((student_id, session_id)) is websocket:
                         _active_voice_sessions.pop((student_id, session_id), None)
-            async with _sessions_lock:
-                _active_voice_connections.pop(websocket, None)
-            conn_entry.done_event.set()
+                    _active_voice_connections.pop(websocket, None)
+                conn_entry.done_event.set()
 
     # 3. Connection is authenticated — enter streaming message loop
     active_turn_id: Optional[str] = None
@@ -2801,37 +2822,38 @@ async def voice_stream_endpoint(
             student_id,
         )
     finally:
-        if session_lease is not None:
-            await coordinator.release_lease(session_lease)
-        if student_id and session_id:
-            session_key = (student_id, session_id)
-            async with _sessions_lock:
-                if _active_voice_sessions.get(session_key) is websocket:
-                    _active_voice_sessions.pop(session_key, None)
+        try:
+            if session_lease is not None:
+                await coordinator.release_lease(session_lease)
 
-        if active_turn_id is not None:
-            disc_rec = telemetry_store.get(active_turn_id, active_turn_gen_id)
-            if disc_rec is not None:
-                disc_rec.mark_cancelled("websocket_disconnect")
-        active_turn_id = None
-        active_turn_gen_id = None
-        pending_tasks = []
-        for task in (stt_task, cognitive_task, tts_task, tts_sender_task):
-            if task and not task.done():
-                task.cancel()
-                pending_tasks.append(task)
-        if pending_tasks:
-            await asyncio.gather(*pending_tasks, return_exceptions=True)
-        while not audio_queue.empty():
-            try:
-                audio_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-        while not tts_out_queue.empty():
-            try:
-                tts_out_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                break
-        async with _sessions_lock:
-            _active_voice_connections.pop(websocket, None)
-        conn_entry.done_event.set()
+            if active_turn_id is not None:
+                disc_rec = telemetry_store.get(active_turn_id, active_turn_gen_id)
+                if disc_rec is not None:
+                    disc_rec.mark_cancelled("websocket_disconnect")
+            active_turn_id = None
+            active_turn_gen_id = None
+            pending_tasks = []
+            for task in (stt_task, cognitive_task, tts_task, tts_sender_task):
+                if task and not task.done():
+                    task.cancel()
+                    pending_tasks.append(task)
+            if pending_tasks:
+                await asyncio.gather(*pending_tasks, return_exceptions=True)
+            while not audio_queue.empty():
+                try:
+                    audio_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+            while not tts_out_queue.empty():
+                try:
+                    tts_out_queue.get_nowait()
+                except asyncio.QueueEmpty:
+                    break
+        finally:
+            with _connections_lock:
+                if student_id and session_id:
+                    session_key = (student_id, session_id)
+                    if _active_voice_sessions.get(session_key) is websocket:
+                        _active_voice_sessions.pop(session_key, None)
+                _active_voice_connections.pop(websocket, None)
+            conn_entry.done_event.set()

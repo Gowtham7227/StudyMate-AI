@@ -486,3 +486,115 @@ def test_run_server_uses_graceful_voice_server_and_skips_duplicate_sigterm_hook(
             assert signal.getsignal(sigterm) == srv.handle_exit
         finally:
             signal.signal(sigterm, orig_handler)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_ws_cleanup_and_stale_entries_do_not_leak_or_double_count(db_session):
+    """
+    Regression test for CI Batch 1 failure:
+    1. Cancelling `voice_stream_endpoint` while `release_lease` awaits inside `finally:`
+       must still remove the connection from `_active_voice_connections` and `_active_voice_sessions`.
+    2. Stale/disconnected entries in `_active_voice_connections` are pruned and never counted
+       by `drain_active_voice_sessions()` or `initiate_drain()`.
+    3. Duplicate `register_drain_handler()` calls and repeated `drain_active_voice_sessions()`
+       calls never close or count an active connection twice.
+    """
+    coord = get_shutdown_coordinator()
+    coord.register_drain_handler(voice_route.drain_active_voice_sessions)
+    coord.register_drain_handler(voice_route.drain_active_voice_sessions)
+    coord.begin_lifecycle(loop=asyncio.get_running_loop(), drain_timeout=5.0)
+
+    student = Student(
+        id="std_ws_cancel_leak",
+        nickname="CancelLeakStudent",
+        education_level="school",
+        grade_or_year=10,
+        preferred_language="en-IN",
+        recovery_code_hash="hash",
+    )
+    db_session.add(student)
+    await db_session.commit()
+    token, _ = create_access_token(student.id)
+
+    release_blocked = asyncio.Event()
+
+    class _SlowReleaseCoordinator(LocalVoiceSessionCoordinator):
+        async def release_lease(self, lease):
+            release_blocked.set()
+            await asyncio.sleep(5.0)
+            return await super().release_lease(lease)
+
+    slow_coord = _SlowReleaseCoordinator()
+    ws_cancelled = _make_fake_streaming_websocket(
+        app_state=SimpleNamespace(voice_coordinator=slow_coord)
+    )
+    ws_stale = _make_fake_streaming_websocket(app_state=SimpleNamespace())
+    ws_stale.client_state = WebSocketState.DISCONNECTED
+    ws_live = _make_fake_streaming_websocket(
+        app_state=SimpleNamespace(voice_coordinator=LocalVoiceSessionCoordinator())
+    )
+
+    ep_cancelled = None
+    ep_live = None
+    try:
+        # 1. Authenticate ws_cancelled, then cancel endpoint_task while release_lease awaits
+        ep_cancelled = asyncio.create_task(voice_route.voice_stream_endpoint(ws_cancelled, db=db_session))
+        await ws_cancelled._inbound_queue.put(
+            {"type": "websocket.receive", "text": json.dumps({"event_type": "auth", "token": token, "session_id": "sess_cancel_1"})}
+        )
+        for _ in range(50):
+            if any(ev.get("event_type") == "auth_success" for ev in ws_cancelled._sent_texts):
+                break
+            await asyncio.sleep(0.01)
+        assert any(ev.get("event_type") == "auth_success" for ev in ws_cancelled._sent_texts)
+
+        # Trigger disconnect so finally runs slow release_lease, then cancel while awaiting inside finally
+        await ws_cancelled._inbound_queue.put({"type": "websocket.disconnect", "code": 1000})
+        await asyncio.wait_for(release_blocked.wait(), timeout=2.0)
+        ep_cancelled.cancel()
+        await asyncio.gather(ep_cancelled, return_exceptions=True)
+
+        assert ws_cancelled not in voice_route._active_voice_connections
+        assert (student.id, "sess_cancel_1") not in voice_route._active_voice_sessions
+
+        # 2. Inject a stale disconnected entry plus 1 live connected session
+        stale_entry = voice_route._ActiveVoiceConnection(
+            websocket=ws_stale,
+            shutdown_event=asyncio.Event(),
+            done_event=asyncio.Event(),
+        )
+        with voice_route._connections_lock:
+            voice_route._active_voice_connections[ws_stale] = stale_entry
+
+        ep_live = asyncio.create_task(voice_route.voice_stream_endpoint(ws_live, db=db_session))
+        await ws_live._inbound_queue.put(
+            {"type": "websocket.receive", "text": json.dumps({"event_type": "auth", "token": token, "session_id": "sess_live_1"})}
+        )
+        for _ in range(50):
+            if any(ev.get("event_type") == "auth_success" for ev in ws_live._sent_texts):
+                break
+            await asyncio.sleep(0.01)
+        assert any(ev.get("event_type") == "auth_success" for ev in ws_live._sent_texts)
+
+        closed_count = await coord.initiate_drain(timeout=5.0)
+        assert closed_count == 1
+        assert ws_live._close_calls == [(status.WS_1001_GOING_AWAY, "Server shutting down")]
+        assert ws_stale._close_calls == []
+        assert ws_stale not in voice_route._active_voice_connections
+
+        await asyncio.wait_for(ep_live, timeout=2.0)
+        assert await voice_route.drain_active_voice_sessions(timeout=1.0) == 0
+    finally:
+        pending_ep = [t for t in (ep_cancelled, ep_live) if t is not None and not t.done()]
+        for task in pending_ep:
+            task.cancel()
+        if pending_ep:
+            await asyncio.gather(*pending_ep, return_exceptions=True)
+        with voice_route._connections_lock:
+            voice_route._active_voice_connections.pop(ws_stale, None)
+            voice_route._active_voice_connections.pop(ws_cancelled, None)
+            voice_route._active_voice_connections.pop(ws_live, None)
+            for sid, sock in (("sess_cancel_1", ws_cancelled), ("sess_live_1", ws_live)):
+                if voice_route._active_voice_sessions.get((student.id, sid)) is sock:
+                    voice_route._active_voice_sessions.pop((student.id, sid), None)
+        coord.end_lifecycle()
