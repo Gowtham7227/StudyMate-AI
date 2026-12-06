@@ -54,9 +54,12 @@ beforeEach(() => {
   };
   lastMockTrack = { stop: vi.fn(), enabled: true, onended: null };
 
-  (window as any).AudioWorkletNode = vi.fn().mockImplementation(() => lastMockWorkletNode);
+  (window as any).AudioWorkletNode = vi.fn().mockImplementation(function () {
+    return lastMockWorkletNode;
+  });
 
-  (window as any).AudioContext = vi.fn().mockImplementation(() => ({
+  (window as any).AudioContext = vi.fn().mockImplementation(function () {
+    return {
     state: 'running',
     currentTime: 0,
     sampleRate: 48000,
@@ -90,7 +93,8 @@ beforeEach(() => {
       return src;
     }),
     destination: {},
-  }));
+    };
+  });
 
   Object.defineProperty(navigator, 'mediaDevices', {
     value: {
@@ -381,7 +385,7 @@ describe('StreamingVoiceSession UI Component', () => {
 
   it('cleans up partial audio resources on connection failure and supports unmount cleanup', async () => {
     const consoleErrSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-    (window as any).WebSocket = vi.fn().mockImplementation(() => {
+    (window as any).WebSocket = vi.fn().mockImplementation(function () {
       throw new Error('Network unreachable');
     });
 

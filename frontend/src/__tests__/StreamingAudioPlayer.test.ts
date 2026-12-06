@@ -233,7 +233,9 @@ describe('StreamingAudioPlayer & Binary Framing', () => {
           return Promise.resolve();
         }),
       };
-      (window as any).AudioContext = vi.fn().mockImplementation(() => suspendedCtx);
+      (window as any).AudioContext = vi.fn().mockImplementation(function () {
+        return suspendedCtx;
+      });
       const completeSpy = vi.fn();
 
       const optsPlayer = new StreamingAudioPlayer({
@@ -291,7 +293,7 @@ describe('StreamingAudioPlayer & Binary Framing', () => {
 
     it('cleans up cleanly on repeated destroy() and supports reinitialization', async () => {
       const createdContexts: any[] = [];
-      (window as any).AudioContext = vi.fn().mockImplementation(() => {
+      (window as any).AudioContext = vi.fn().mockImplementation(function () {
         const ctx = {
           currentTime: 0,
           state: 'running',

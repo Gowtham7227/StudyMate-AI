@@ -115,17 +115,21 @@ describe('StreamingAudioRecorder & 24-Byte Mic Framing', () => {
       disconnect: vi.fn(),
     };
 
-    (window as any).AudioWorkletNode = vi.fn().mockImplementation(() => mockWorkletNode);
-    (window as any).AudioContext = vi.fn().mockImplementation(() => ({
-      state: 'running',
-      sampleRate: 48000,
-      resume: vi.fn().mockResolvedValue(undefined),
-      close: vi.fn().mockResolvedValue(undefined),
-      audioWorklet: { addModule: addModuleMock },
-      createMediaStreamSource: vi.fn().mockReturnValue({ connect: vi.fn(), disconnect: vi.fn() }),
-      createGain: vi.fn().mockReturnValue({ gain: { value: 0 }, connect: vi.fn() }),
-      destination: {},
-    }));
+    (window as any).AudioWorkletNode = vi.fn().mockImplementation(function () {
+      return mockWorkletNode;
+    });
+    (window as any).AudioContext = vi.fn().mockImplementation(function () {
+      return {
+        state: 'running',
+        sampleRate: 48000,
+        resume: vi.fn().mockResolvedValue(undefined),
+        close: vi.fn().mockResolvedValue(undefined),
+        audioWorklet: { addModule: addModuleMock },
+        createMediaStreamSource: vi.fn().mockReturnValue({ connect: vi.fn(), disconnect: vi.fn() }),
+        createGain: vi.fn().mockReturnValue({ gain: { value: 0 }, connect: vi.fn() }),
+        destination: {},
+      };
+    });
 
     const mockTrack = { stop: vi.fn(), enabled: true };
     const mockStream = {
@@ -165,12 +169,14 @@ describe('StreamingAudioRecorder & 24-Byte Mic Framing', () => {
     });
 
     // 1. Missing audioWorklet fails closed and cleans up tracks
-    (window as any).AudioContext = vi.fn().mockImplementation(() => ({
-      state: 'running',
-      sampleRate: 48000,
-      close: vi.fn().mockResolvedValue(undefined),
-      createMediaStreamSource: vi.fn(),
-    }));
+    (window as any).AudioContext = vi.fn().mockImplementation(function () {
+      return {
+        state: 'running',
+        sampleRate: 48000,
+        close: vi.fn().mockResolvedValue(undefined),
+        createMediaStreamSource: vi.fn(),
+      };
+    });
 
     const recorderNoWorklet = new StreamingAudioRecorder({ onError });
     const ok = await recorderNoWorklet.initialize();
@@ -181,20 +187,24 @@ describe('StreamingAudioRecorder & 24-Byte Mic Framing', () => {
     // 2. Hardware track loss (onended) stops recording and invokes onError
     onError.mockClear();
     capturedTrack = { stop: vi.fn(), enabled: true, onended: null };
-    (window as any).AudioContext = vi.fn().mockImplementation(() => ({
-      state: 'running',
-      sampleRate: 48000,
-      close: vi.fn().mockResolvedValue(undefined),
-      audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
-      createMediaStreamSource: vi.fn().mockReturnValue({ connect: vi.fn(), disconnect: vi.fn() }),
-      createGain: vi.fn().mockReturnValue({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() }),
-      destination: {},
-    }));
-    (window as any).AudioWorkletNode = vi.fn().mockImplementation(() => ({
-      port: { onmessage: null, postMessage: vi.fn(), close: vi.fn() },
-      connect: vi.fn(),
-      disconnect: vi.fn(),
-    }));
+    (window as any).AudioContext = vi.fn().mockImplementation(function () {
+      return {
+        state: 'running',
+        sampleRate: 48000,
+        close: vi.fn().mockResolvedValue(undefined),
+        audioWorklet: { addModule: vi.fn().mockResolvedValue(undefined) },
+        createMediaStreamSource: vi.fn().mockReturnValue({ connect: vi.fn(), disconnect: vi.fn() }),
+        createGain: vi.fn().mockReturnValue({ gain: { value: 0 }, connect: vi.fn(), disconnect: vi.fn() }),
+        destination: {},
+      };
+    });
+    (window as any).AudioWorkletNode = vi.fn().mockImplementation(function () {
+      return {
+        port: { onmessage: null, postMessage: vi.fn(), close: vi.fn() },
+        connect: vi.fn(),
+        disconnect: vi.fn(),
+      };
+    });
 
     const recorder = new StreamingAudioRecorder({ onError });
     expect(await recorder.initialize()).toBe(true);
