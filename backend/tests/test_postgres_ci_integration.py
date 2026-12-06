@@ -120,26 +120,37 @@ async def test_postgresql_schema_migrations_and_parity_applied():
 
 @pytest.mark.asyncio
 async def test_postgresql_advisory_job_coordinator_live_exclusion_and_release():
-    """Verify real pg_try_advisory_lock mutual exclusion across concurrent connections."""
+    """Verify real pg_try_advisory_lock mutual exclusion across independent connections."""
     eng = create_configured_async_engine(os.getenv("DATABASE_URL"), strict=False)
-    coord = PostgresAdvisoryJobCoordinator(engine=eng)
+    coord_a = PostgresAdvisoryJobCoordinator(engine=eng)
+    coord_b = PostgresAdvisoryJobCoordinator(engine=eng)
     job_name = _safe_ident("ci_adv_job")
     try:
-        lease_a = await coord.try_acquire_lease(job_name, "ci_worker_a", ttl_seconds=30.0)
+        lease_a = await coord_a.acquire_job_lease(job_name, "ci_worker_a", ttl_seconds=30.0)
         assert lease_a is not None
-        assert await coord.validate_job_ownership(lease_a) is True
+        assert lease_a.backend == "postgres_advisory"
+        assert await coord_a.validate_job_ownership(lease_a) is True
+        assert await coord_a.get_active_lease(job_name) == lease_a
 
-        # Competing worker MUST be excluded while worker A holds advisory lock
-        lease_b_blocked = await coord.try_acquire_lease(job_name, "ci_worker_b", ttl_seconds=30.0)
+        # Competing independent coordinator/connection MUST be blocked by PostgreSQL pg_try_advisory_lock
+        lease_b_blocked = await coord_b.acquire_job_lease(job_name, "ci_worker_b", ttl_seconds=30.0)
         assert lease_b_blocked is None
 
-        await coord.release_job_lease(lease_a)
-        assert await coord.validate_job_ownership(lease_a) is False
+        assert await coord_a.release_job_lease(lease_a) is True
+        assert await coord_a.validate_job_ownership(lease_a) is False
+        assert await coord_a.get_active_lease(job_name) is None
 
-        # Once released, worker B acquires cleanly
-        lease_b = await coord.try_acquire_lease(job_name, "ci_worker_b", ttl_seconds=30.0)
+        # Once released, competing worker acquires the advisory lock cleanly on its own connection
+        lease_b = await coord_b.acquire_job_lease(job_name, "ci_worker_b", ttl_seconds=30.0)
         assert lease_b is not None
-        await coord.release_job_lease(lease_b)
+        assert await coord_b.validate_job_ownership(lease_b) is True
+        assert await coord_b.release_job_lease(lease_b) is True
+        assert await coord_b.validate_job_ownership(lease_b) is False
     finally:
-        await coord.close()
-        await eng.dispose()
+        try:
+            await coord_a.close()
+        finally:
+            try:
+                await coord_b.close()
+            finally:
+                await eng.dispose()
