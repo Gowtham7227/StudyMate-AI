@@ -49,7 +49,7 @@ def test_backend_dockerfile_security_and_runtime_contracts():
 def test_frontend_dockerfile_and_spa_nginx_contracts():
     dockerfile = (ROOT / "frontend" / "Dockerfile").read_text(encoding="utf-8")
     assert "FROM node:24-alpine AS builder" in dockerfile
-    assert "COPY package.json package-lock.json ./" in dockerfile
+    assert "COPY frontend/package.json frontend/package-lock.json ./" in dockerfile
     assert "RUN npm ci" in dockerfile
     assert "RUN npm run build" in dockerfile
     assert "FROM nginx:alpine AS runtime" in dockerfile

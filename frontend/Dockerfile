@@ -9,13 +9,15 @@
 # ------------------------------------------------------------------------------
 FROM node:24-alpine AS builder
 
-WORKDIR /app
+WORKDIR /app/frontend
 
-COPY package.json package-lock.json ./
+COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci --no-audit --no-fund
 
-COPY index.html tsconfig.json tsconfig.node.json vite.config.ts vite.sidepanel.config.ts ./
-COPY src ./src
+COPY frontend/index.html frontend/tsconfig.json frontend/tsconfig.node.json frontend/vite.config.ts frontend/vite.sidepanel.config.ts ./
+COPY frontend/src ./src
+COPY extension/services /app/extension/services
+COPY extension/config /app/extension/config
 
 RUN npm run build
 
@@ -25,8 +27,8 @@ RUN npm run build
 FROM nginx:alpine AS runtime
 
 RUN rm -f /etc/nginx/conf.d/default.conf
-COPY nginx.conf /etc/nginx/conf.d/default.conf
-COPY --from=builder /app/dist /usr/share/nginx/html
+COPY frontend/nginx.conf /etc/nginx/conf.d/default.conf
+COPY --from=builder /app/frontend/dist /usr/share/nginx/html
 
 EXPOSE 80
 
