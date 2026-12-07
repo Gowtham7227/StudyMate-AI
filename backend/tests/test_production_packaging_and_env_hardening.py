@@ -13,6 +13,8 @@ Deterministic offline tests using isolated temporary directories and mocked/disp
 
 from __future__ import annotations
 
+import contextlib
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -22,6 +24,7 @@ import pytest
 from backend.app.api.security import get_db
 from backend.app.config import (
     ConfigurationError,
+    get_allowed_origins,
     get_cookie_samesite,
     get_cookie_secure,
     load_environment,
@@ -150,6 +153,23 @@ def test_importing_session_does_not_eagerly_create_sqlite_engine():
     assert "LAZY_INIT_OK" in res.stdout
 
 
+_ENV_UNSET = object()
+
+
+@contextlib.contextmanager
+def _preserve_env_keys(*keys: str):
+    """Snapshot exact presence/values of environment keys and restore them in finally."""
+    saved = {key: os.environ.get(key, _ENV_UNSET) for key in keys}
+    try:
+        yield
+    finally:
+        for key, prev in saved.items():
+            if prev is _ENV_UNSET:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
+
+
 @pytest.mark.asyncio
 async def test_ai_tutor_env_file_loads_before_database_engine_binding(monkeypatch, tmp_path):
     await reset_database_engine()
@@ -170,7 +190,7 @@ async def test_ai_tutor_env_file_loads_before_database_engine_binding(monkeypatc
         encoding="utf-8",
     )
 
-    for key in (
+    cleared_keys = (
         "ENVIRONMENT",
         "ALLOW_SQLITE_IN_STRICT_ENV",
         "SECRET_KEY",
@@ -178,27 +198,60 @@ async def test_ai_tutor_env_file_loads_before_database_engine_binding(monkeypatc
         "DATABASE_URL",
         "GEMINI_API_KEY",
         "GNANI_API_KEY",
-    ):
-        monkeypatch.delenv(key, raising=False)
-    monkeypatch.setenv("AI_TUTOR_ENV_FILE", str(env_file))
+    )
+    with _preserve_env_keys(*cleared_keys, "AI_TUTOR_ENV_FILE"):
+        for key in cleared_keys:
+            os.environ.pop(key, None)
+        os.environ["AI_TUTOR_ENV_FILE"] = str(env_file)
 
-    loaded_path = load_environment()
-    assert loaded_path is not None
+        loaded_path = load_environment()
+        assert loaded_path is not None
 
-    eng = await configure_database_from_env(strict=True)
-    try:
-        assert eng.url.render_as_string(hide_password=False).endswith("env_file_target.db")
-        assert get_engine() is eng
-
-        await run_migrations(target_engine=eng)
-        gen = get_db()
-        db = await anext(gen)
+        eng = await configure_database_from_env(strict=True)
         try:
-            assert str(db.bind.url).endswith("env_file_target.db")
+            assert eng.url.render_as_string(hide_password=False).endswith("env_file_target.db")
+            assert get_engine() is eng
+
+            await run_migrations(target_engine=eng)
+            gen = get_db()
+            db = await anext(gen)
+            try:
+                assert str(db.bind.url).endswith("env_file_target.db")
+            finally:
+                await gen.aclose()
         finally:
-            await gen.aclose()
-    finally:
-        await reset_database_engine()
+            await reset_database_engine()
+
+
+@pytest.mark.asyncio
+async def test_staging_env_file_loading_does_not_leak_absent_allowed_origins(monkeypatch, tmp_path):
+    """
+    Regression test: loading staging ALLOWED_ORIGINS via AI_TUTOR_ENV_FILE must not
+    leave ALLOWED_ORIGINS set in os.environ after the test finishes when it was originally absent.
+    """
+    tracked = (
+        "ENVIRONMENT",
+        "ALLOW_SQLITE_IN_STRICT_ENV",
+        "SECRET_KEY",
+        "ALLOWED_ORIGINS",
+        "DATABASE_URL",
+        "GEMINI_API_KEY",
+        "GNANI_API_KEY",
+        "AI_TUTOR_ENV_FILE",
+    )
+    with _preserve_env_keys(*tracked):
+        os.environ.pop("ALLOWED_ORIGINS", None)
+        os.environ["ENVIRONMENT"] = "development"
+        inner_mp = pytest.MonkeyPatch()
+        try:
+            await test_ai_tutor_env_file_loads_before_database_engine_binding(inner_mp, tmp_path)
+        finally:
+            inner_mp.undo()
+
+        assert "ALLOWED_ORIGINS" not in os.environ
+        dev_origins = get_allowed_origins(env="development")
+        assert "http://localhost:3000" in dev_origins
+        assert "chrome-extension://olhdgmjcaephnfphpjdgjanjfmghgnlf" in dev_origins
 
 
 # ============================================================================

@@ -1,3 +1,4 @@
+import contextlib
 import os
 import pytest
 from pathlib import Path
@@ -9,6 +10,23 @@ from backend.app.config import (
     REQUIRED_CREDENTIALS,
 )
 
+_ENV_UNSET = object()
+
+
+@contextlib.contextmanager
+def _preserve_env_keys(*keys: str):
+    """Snapshot exact presence/values of environment keys and restore them in finally."""
+    saved = {key: os.environ.get(key, _ENV_UNSET) for key in keys}
+    try:
+        yield
+    finally:
+        for key, prev in saved.items():
+            if prev is _ENV_UNSET:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = prev
+
+
 def test_configured_env_file_loading(monkeypatch, tmp_path):
     """Verify loading from explicit file pointed to by AI_TUTOR_ENV_FILE."""
     env_file = tmp_path / "secure_creds.env"
@@ -18,14 +36,15 @@ def test_configured_env_file_loading(monkeypatch, tmp_path):
         encoding="utf-8",
     )
 
-    monkeypatch.delenv("GNANI_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.setenv("AI_TUTOR_ENV_FILE", str(env_file))
+    with _preserve_env_keys("GNANI_API_KEY", "GEMINI_API_KEY", "AI_TUTOR_ENV_FILE"):
+        os.environ.pop("GNANI_API_KEY", None)
+        os.environ.pop("GEMINI_API_KEY", None)
+        os.environ["AI_TUTOR_ENV_FILE"] = str(env_file)
 
-    loaded_path = load_environment()
-    assert loaded_path == str(env_file.resolve())
-    assert os.getenv("GNANI_API_KEY") == "test_gnani_from_file_12345"
-    assert os.getenv("GEMINI_API_KEY") == "test_gemini_from_file_67890"
+        loaded_path = load_environment()
+        assert loaded_path == str(env_file.resolve())
+        assert os.getenv("GNANI_API_KEY") == "test_gnani_from_file_12345"
+        assert os.getenv("GEMINI_API_KEY") == "test_gemini_from_file_67890"
 
 def test_configured_env_file_missing_raises_configuration_error(monkeypatch, tmp_path):
     """Verify missing file specified in AI_TUTOR_ENV_FILE raises clear sanitized error."""
@@ -69,28 +88,30 @@ def test_existing_environment_variable_precedence(monkeypatch, tmp_path):
         encoding="utf-8",
     )
 
-    monkeypatch.setenv("GNANI_API_KEY", "pre_existing_exported_shell_key")
-    monkeypatch.delenv("NEW_UNSET_VAR", raising=False)
-    monkeypatch.setenv("AI_TUTOR_ENV_FILE", str(env_file))
+    with _preserve_env_keys("GNANI_API_KEY", "NEW_UNSET_VAR", "AI_TUTOR_ENV_FILE"):
+        os.environ["GNANI_API_KEY"] = "pre_existing_exported_shell_key"
+        os.environ.pop("NEW_UNSET_VAR", None)
+        os.environ["AI_TUTOR_ENV_FILE"] = str(env_file)
 
-    load_environment()
+        load_environment()
 
-    # Pre-existing environment variable MUST retain its original value
-    assert os.getenv("GNANI_API_KEY") == "pre_existing_exported_shell_key"
-    # Unset variable in environment MUST be loaded from file
-    assert os.getenv("NEW_UNSET_VAR") == "from_file_new_val"
+        # Pre-existing environment variable MUST retain its original value
+        assert os.getenv("GNANI_API_KEY") == "pre_existing_exported_shell_key"
+        # Unset variable in environment MUST be loaded from file
+        assert os.getenv("NEW_UNSET_VAR") == "from_file_new_val"
 
 def test_explicit_path_argument_loading(monkeypatch, tmp_path):
     """Verify passing an explicit path argument directly to load_environment."""
     env_file = tmp_path / "explicit_direct.env"
     env_file.write_text("EXPLICIT_TEST_VAR=explicit_value\n", encoding="utf-8")
 
-    monkeypatch.delenv("EXPLICIT_TEST_VAR", raising=False)
-    monkeypatch.delenv("AI_TUTOR_ENV_FILE", raising=False)
+    with _preserve_env_keys("EXPLICIT_TEST_VAR", "AI_TUTOR_ENV_FILE"):
+        os.environ.pop("EXPLICIT_TEST_VAR", None)
+        os.environ.pop("AI_TUTOR_ENV_FILE", None)
 
-    loaded = load_environment(str(env_file))
-    assert loaded == str(env_file.resolve())
-    assert os.getenv("EXPLICIT_TEST_VAR") == "explicit_value"
+        loaded = load_environment(str(env_file))
+        assert loaded == str(env_file.resolve())
+        assert os.getenv("EXPLICIT_TEST_VAR") == "explicit_value"
 
 def test_validate_config_passes_when_all_credentials_present(monkeypatch):
     """Verify validation passes cleanly with empty missing list when keys exist."""
