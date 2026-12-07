@@ -1,3 +1,4 @@
+import ntpath
 import os
 import uuid
 import hashlib
@@ -33,7 +34,8 @@ def log_audio_recovery_event(
     Guarantees zero leakage of raw absolute paths, Windows usernames, or student PII.
     Logs opaque base filename and a truncated SHA-256 pseudonymous correlation identifier.
     """
-    file_identifier = os.path.basename(target_path)
+    # Extract base filename across both Windows (\) and POSIX (/) separators regardless of host OS.
+    file_identifier = ntpath.basename((target_path or "").strip()) or "unknown"
     canonical = os.path.normcase(os.path.realpath(target_path))
     correlation_id = hashlib.sha256(canonical.encode("utf-8")).hexdigest()[:16]
 

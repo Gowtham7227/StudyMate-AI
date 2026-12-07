@@ -488,3 +488,54 @@ def test_log_sanitization_privacy(caplog):
     assert "secret_admin_user" not in log_output, "Local username must NEVER leak into log output!"
     assert "C:\\Users" not in log_output, "Raw absolute path must NEVER leak into log output!"
     assert "AppData" not in log_output
+
+
+def test_log_sanitization_cross_platform_paths(caplog):
+    """Logs strip directories and usernames across Windows, POSIX, and filename-only inputs."""
+    # 1. Windows-style path
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        log_audio_recovery_event(
+            severity="INFO",
+            event="test_win_path",
+            recovery_status="ORPHAN_DELETED",
+            target_path="C:\\Users\\secret_admin_user\\AppData\\Local\\Temp\\aud_win_on_posix_123.wav",
+            manual_recovery_required=False,
+        )
+    win_log = caplog.text
+    assert "file=aud_win_on_posix_123.wav" in win_log
+    assert "correlation_id=sha256:" in win_log
+    assert "secret_admin_user" not in win_log
+    assert "C:\\Users" not in win_log
+    assert "AppData" not in win_log
+
+    # 2. POSIX-style path
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        log_audio_recovery_event(
+            severity="INFO",
+            event="test_posix",
+            recovery_status="ORPHAN_DELETED",
+            target_path="/home/secret_posix_user/audio_tmp/aud_posix_456.wav",
+            manual_recovery_required=False,
+        )
+    posix_log = caplog.text
+    assert "file=aud_posix_456.wav" in posix_log
+    assert "correlation_id=sha256:" in posix_log
+    assert "secret_posix_user" not in posix_log
+    assert "/home/" not in posix_log
+    assert "audio_tmp" not in posix_log
+
+    # 3. Filename-only input
+    caplog.clear()
+    with caplog.at_level(logging.INFO):
+        log_audio_recovery_event(
+            severity="INFO",
+            event="test_filename_only",
+            recovery_status="ORPHAN_DELETED",
+            target_path="aud_filename_only_789.wav",
+            manual_recovery_required=False,
+        )
+    base_log = caplog.text
+    assert "file=aud_filename_only_789.wav" in base_log
+    assert "correlation_id=sha256:" in base_log
