@@ -13,7 +13,12 @@ from pydantic import ValidationError
 from fastapi import WebSocketDisconnect
 from starlette.testclient import TestClient
 
+from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
+
 from backend.app.main import app
+from backend.app.db.models import Base
 from backend.app.db.models.student import Student
 from backend.app.db.models.token import RevokedToken
 from backend.app.api.security import create_access_token, get_db
@@ -43,24 +48,99 @@ from backend.app.services.stt_service import GnaniPrismaAdapter
 # Test Fixtures
 # ============================================================================
 
+_MISSING_APP_STATE = object()
+
+
+def _seed_entities(session_maker: async_sessionmaker[AsyncSession], *entities) -> None:
+    """Seed ORM entities into the isolated NullPool SQLite DB prior to TestClient requests."""
+    async def _commit() -> None:
+        async with session_maker() as session:
+            for entity in entities:
+                session.add(entity)
+                await session.flush()
+            await session.commit()
+
+    asyncio.run(_commit())
+
+
 @pytest.fixture
-def ws_client(db_session):
-    """TestClient fixture with test database dependency override and explicit allowed test Origin."""
+def ws_session_maker(tmp_path, monkeypatch):
+    """
+    Per-test NullPool SQLite engine and isolated async_sessionmaker.
+    Prevents cross-event-loop aiosqlite connections from lingering across TestClient teardown.
+    """
+    db_file = tmp_path / "voice_ws_gateway_test.db"
+    db_url = f"sqlite+aiosqlite:///{db_file.as_posix()}"
+    local_engine = create_async_engine(
+        db_url,
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False},
+    )
+    local_maker = async_sessionmaker(
+        local_engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autocommit=False,
+        autoflush=False,
+    )
+
+    async def _init_schema() -> None:
+        async with local_engine.begin() as conn:
+            await conn.execute(text("PRAGMA journal_mode=WAL;"))
+            await conn.execute(text("PRAGMA foreign_keys=ON;"))
+            await conn.run_sync(Base.metadata.create_all)
+
+    asyncio.run(_init_schema())
+
+    monkeypatch.setenv("DATABASE_URL", db_url)
+    monkeypatch.setattr("backend.app.db.session.engine", local_engine)
+    monkeypatch.setattr("backend.app.db.session.async_session_maker", local_maker)
+    monkeypatch.setattr("backend.app.db.init_db.default_engine", local_engine)
+    monkeypatch.setattr("backend.app.api.routes.voice.async_session_maker", local_maker)
+    monkeypatch.setattr("backend.app.api.security.async_session_maker", local_maker)
+
+    try:
+        yield local_maker
+    finally:
+        asyncio.run(local_engine.dispose())
+
+
+@pytest.fixture
+def ws_client(ws_session_maker):
+    """
+    TestClient fixture creating a fresh AsyncSession per connection inside the
+    TestClient AnyIO portal loop and restoring dependency overrides and app.state.
+    """
     async def override_get_db():
-        yield db_session
+        async with ws_session_maker() as session:
+            yield session
 
+    orig_dependency_overrides = dict(app.dependency_overrides)
+    orig_state = {
+        attr: getattr(app.state, attr, _MISSING_APP_STATE)
+        for attr in ("stt_service", "tts_service", "llm_service", "voice_coordinator")
+    }
     app.dependency_overrides[get_db] = override_get_db
-    with TestClient(app) as test_client:
-        orig_ws_connect = test_client.websocket_connect
+    try:
+        with TestClient(app) as test_client:
+            orig_ws_connect = test_client.websocket_connect
 
-        def _ws_connect_with_origin(url, *args, **kwargs):
-            hdrs = dict(kwargs.pop("headers", None) or {})
-            hdrs.setdefault("Origin", "http://localhost:5173")
-            return orig_ws_connect(url, *args, headers=hdrs, **kwargs)
+            def _ws_connect_with_origin(url, *args, **kwargs):
+                hdrs = dict(kwargs.pop("headers", None) or {})
+                hdrs.setdefault("Origin", "http://localhost:5173")
+                return orig_ws_connect(url, *args, headers=hdrs, **kwargs)
 
-        test_client.websocket_connect = _ws_connect_with_origin
-        yield test_client
-    app.dependency_overrides.clear()
+            test_client.websocket_connect = _ws_connect_with_origin
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(orig_dependency_overrides)
+        for attr, prev_val in orig_state.items():
+            if prev_val is _MISSING_APP_STATE:
+                if hasattr(app.state, attr):
+                    delattr(app.state, attr)
+            else:
+                setattr(app.state, attr, prev_val)
 
 
 # ============================================================================
@@ -131,8 +211,7 @@ def test_sequence_number_ge_zero_constraint():
 # 2. WebSocket Authentication & Lifecycle Tests
 # ============================================================================
 
-@pytest.mark.asyncio
-async def test_websocket_auth_via_query_param(db_session, ws_client):
+def test_websocket_auth_via_query_param(ws_session_maker, ws_client):
     """Query-string ?token=... authentication MUST be rejected (bearer JWT in URL prohibited)."""
     student = Student(
         id="std_ws_auth_1",
@@ -142,8 +221,7 @@ async def test_websocket_auth_via_query_param(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
 
     token, _ = create_access_token(student.id)
 
@@ -153,8 +231,7 @@ async def test_websocket_auth_via_query_param(db_session, ws_client):
     assert exc_info.value.code == 1008
 
 
-@pytest.mark.asyncio
-async def test_websocket_auth_via_first_frame(db_session, ws_client):
+def test_websocket_auth_via_first_frame(ws_session_maker, ws_client):
     """Client can authenticate via initial JSON auth frame."""
     student = Student(
         id="std_ws_auth_2",
@@ -164,8 +241,7 @@ async def test_websocket_auth_via_first_frame(db_session, ws_client):
         preferred_language="te-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
 
     token, _ = create_access_token(student.id)
 
@@ -177,8 +253,7 @@ async def test_websocket_auth_via_first_frame(db_session, ws_client):
         assert resp["session_id"] == "custom_sess_100"
 
 
-@pytest.mark.asyncio
-async def test_websocket_auth_invalid_token_rejected(ws_client):
+def test_websocket_auth_invalid_token_rejected(ws_client):
     """Invalid token frame must receive auth_error and close connection with 1008."""
     with pytest.raises(Exception):
         with ws_client.websocket_connect("/api/v1/voice/stream") as ws:
@@ -188,8 +263,7 @@ async def test_websocket_auth_invalid_token_rejected(ws_client):
             ws.receive_text()
 
 
-@pytest.mark.asyncio
-async def test_websocket_auth_revoked_token_rejected(db_session, ws_client):
+def test_websocket_auth_revoked_token_rejected(ws_session_maker, ws_client):
     """Revoked token must be rejected with auth_error and closed with 1008."""
     student = Student(
         id="std_ws_revoked",
@@ -199,8 +273,6 @@ async def test_websocket_auth_revoked_token_rejected(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
 
     from datetime import datetime, timezone, timedelta
     token, jti = create_access_token(student.id)
@@ -211,8 +283,7 @@ async def test_websocket_auth_revoked_token_rejected(db_session, ws_client):
         student_id=student.id,
         expires_at=datetime.now(timezone.utc) + timedelta(minutes=30),
     )
-    db_session.add(revoked)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student, revoked)
 
     with pytest.raises(Exception):
         with ws_client.websocket_connect("/api/v1/voice/stream") as ws:
@@ -222,8 +293,7 @@ async def test_websocket_auth_revoked_token_rejected(db_session, ws_client):
             ws.receive_text()
 
 
-@pytest.mark.asyncio
-async def test_websocket_operation_before_auth_rejected(ws_client):
+def test_websocket_operation_before_auth_rejected(ws_client):
     """Sending non-auth operations or binary audio before authenticating must be rejected."""
     with pytest.raises(Exception):
         with ws_client.websocket_connect("/api/v1/voice/stream") as ws:
@@ -237,8 +307,7 @@ async def test_websocket_operation_before_auth_rejected(ws_client):
 # 3. Heartbeat & Binary Frame Validation Tests
 # ============================================================================
 
-@pytest.mark.asyncio
-async def test_websocket_ping_pong(db_session, ws_client):
+def test_websocket_ping_pong(ws_session_maker, ws_client):
     """Authenticated client can send ping and receive pong."""
     student = Student(
         id="std_ws_ping",
@@ -248,8 +317,7 @@ async def test_websocket_ping_pong(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     with ws_client.websocket_connect("/api/v1/voice/stream") as ws:
@@ -261,8 +329,7 @@ async def test_websocket_ping_pong(db_session, ws_client):
         assert resp["timestamp"] > 0
 
 
-@pytest.mark.asyncio
-async def test_binary_frame_rejected_without_active_turn(db_session, ws_client):
+def test_binary_frame_rejected_without_active_turn(ws_session_maker, ws_client):
     """Binary audio sent when no turn is active must emit NO_ACTIVE_TURN warning."""
     student = Student(
         id="std_ws_binary_noturn",
@@ -272,8 +339,7 @@ async def test_binary_frame_rejected_without_active_turn(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     with ws_client.websocket_connect("/api/v1/voice/stream") as ws:
@@ -285,8 +351,7 @@ async def test_binary_frame_rejected_without_active_turn(db_session, ws_client):
         assert resp["warning_code"] == "NO_ACTIVE_TURN"
 
 
-@pytest.mark.asyncio
-async def test_binary_frame_size_validation(db_session, ws_client):
+def test_binary_frame_size_validation(ws_session_maker, ws_client):
     """Binary audio frames must be between 1 byte and 64KB."""
     student = Student(
         id="std_ws_framesize",
@@ -296,8 +361,7 @@ async def test_binary_frame_size_validation(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     with ws_client.websocket_connect("/api/v1/voice/stream") as ws:
@@ -317,8 +381,7 @@ async def test_binary_frame_size_validation(db_session, ws_client):
 # 4. Fail-Closed Unsupported Provider & Mock Streaming Pipeline Tests
 # ============================================================================
 
-@pytest.mark.asyncio
-async def test_unsupported_stt_provider_fails_closed(db_session, ws_client):
+def test_unsupported_stt_provider_fails_closed(ws_session_maker, ws_client):
     """Gnani adapter reporting supports_streaming=False immediately emits UNSUPPORTED_CAPABILITY."""
     student = Student(
         id="std_ws_unsupported",
@@ -328,8 +391,7 @@ async def test_unsupported_stt_provider_fails_closed(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     app.state.stt_service = GnaniPrismaAdapter(api_key="mock_key", client=object())
@@ -406,8 +468,7 @@ class MockStreamingSTT(BaseSTTAdapter):
         )
 
 
-@pytest.mark.asyncio
-async def test_streaming_stt_pipeline_end_to_end(db_session, ws_client):
+def test_streaming_stt_pipeline_end_to_end(ws_session_maker, ws_client):
     """Full streaming turn: start_turn -> audio chunks -> partials -> end_turn -> final -> completed."""
     student = Student(
         id="std_ws_stream_ok",
@@ -417,8 +478,7 @@ async def test_streaming_stt_pipeline_end_to_end(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     app.state.stt_service = MockStreamingSTT()
@@ -460,8 +520,7 @@ async def test_streaming_stt_pipeline_end_to_end(db_session, ws_client):
 # 5. Turn Fencing, Barge-In & Backpressure Tests
 # ============================================================================
 
-@pytest.mark.asyncio
-async def test_client_barge_in_cancels_turn(db_session, ws_client):
+def test_client_barge_in_cancels_turn(ws_session_maker, ws_client):
     """Client barge-in cancels active turn and emits AudioStreamCancelled."""
     student = Student(
         id="std_ws_barge",
@@ -471,8 +530,7 @@ async def test_client_barge_in_cancels_turn(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     app.state.stt_service = MockStreamingSTT()
@@ -493,8 +551,7 @@ async def test_client_barge_in_cancels_turn(db_session, ws_client):
         assert cancel_ev["turn_id"] == "turn_barge"
 
 
-@pytest.mark.asyncio
-async def test_bounded_queue_backpressure_buffer_overflow(db_session, ws_client):
+def test_bounded_queue_backpressure_buffer_overflow(ws_session_maker, ws_client):
     """Flooding audio frames faster than queue consumption emits BUFFER_OVERFLOW and drops frame."""
     student = Student(
         id="std_ws_overflow",
@@ -504,8 +561,7 @@ async def test_bounded_queue_backpressure_buffer_overflow(db_session, ws_client)
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     class StalledSTT(BaseSTTAdapter):
@@ -551,8 +607,7 @@ async def test_bounded_queue_backpressure_buffer_overflow(db_session, ws_client)
         assert saw_overflow is True
 
 
-@pytest.mark.asyncio
-async def test_turn_fencing_suppresses_late_events(db_session, ws_client):
+def test_turn_fencing_suppresses_late_events(ws_session_maker, ws_client):
     """Starting a newer turn cancels the prior turn and suppresses late events from the prior turn."""
     student = Student(
         id="std_ws_fence",
@@ -562,8 +617,7 @@ async def test_turn_fencing_suppresses_late_events(db_session, ws_client):
         preferred_language="en-IN",
         recovery_code_hash="mock_hash",
     )
-    db_session.add(student)
-    await db_session.commit()
+    _seed_entities(ws_session_maker, student)
     token, _ = create_access_token(student.id)
 
     app.state.stt_service = MockStreamingSTT()
