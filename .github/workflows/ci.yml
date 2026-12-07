@@ -70,6 +70,7 @@ jobs:
           DATABASE_URL: sqlite+aiosqlite:///${{ runner.temp }}/ci_offline_tutor.db
         run: |
           python -m pytest \
+            -o faulthandler_timeout=60 -o faulthandler_exit_on_timeout=true \
             backend/tests/test_voice_websocket_gateway.py \
             backend/tests/test_graceful_websocket_shutdown.py \
             backend/tests/test_voice_session_coordinator.py -v
