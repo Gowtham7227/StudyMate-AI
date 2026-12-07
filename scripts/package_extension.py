@@ -55,10 +55,15 @@ def validate_production_url(api_url: str) -> str:
 def build_frontend_bundle():
     """Build the side panel bundle using Vite."""
     print("Building extension side panel bundle with Vite...")
-    cmd = ["npm", "run", "build:sidepanel"]
-    result = subprocess.run(cmd, cwd=FRONTEND_DIR, shell=True, capture_output=True, text=True)
+    npm_bin = shutil.which("npm") or "npm"
+    cmd = [npm_bin, "run", "build:sidepanel"]
+    result = subprocess.run(cmd, cwd=FRONTEND_DIR, shell=False, capture_output=True, text=True)
     if result.returncode != 0:
-        print("Vite build failed:\n", result.stderr)
+        print(f"Vite build failed (returncode={result.returncode}):")
+        if result.stdout:
+            print("STDOUT:\n", result.stdout)
+        if result.stderr:
+            print("STDERR:\n", result.stderr)
         sys.exit(1)
     print("✓ Side panel bundle built successfully.")
 
