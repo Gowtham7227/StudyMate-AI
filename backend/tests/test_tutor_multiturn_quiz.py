@@ -1,12 +1,16 @@
+import asyncio
 import datetime
 from datetime import timezone, timedelta
 import pytest
 import httpx
 from unittest.mock import AsyncMock, MagicMock
-from sqlalchemy import select
+from sqlalchemy import select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.pool import NullPool
 
 from backend.app.main import app
-from backend.app.api.security import create_access_token, hash_secret
+from backend.app.api.security import create_access_token, get_db, hash_secret
+from backend.app.db.models import Base
 from backend.app.db.models.student import Student
 from backend.app.db.models.curriculum import CurriculumSource, Subject, Topic
 from backend.app.db.models.conversation import ConversationSession, ConversationTurn
@@ -971,19 +975,111 @@ async def test_remediation_isolation_across_topic_switch(client, db_session, sch
 
 
 @pytest.mark.asyncio
-async def test_concurrent_answer_and_topic_switch(client, db_session, school_student, setup_two_topics):
+async def test_concurrent_answer_and_topic_switch(tmp_path):
     """Test G: Concurrent answer submission to Topic A and topic switch to Topic B maintain transaction and state integrity."""
-    top_a, top_b = setup_two_topics
-    token, _ = create_access_token(school_student.id)
+    db_file = tmp_path / "test_concurrent_topic_switch.db"
+    engine = create_async_engine(
+        f"sqlite+aiosqlite:///{db_file.as_posix()}",
+        poolclass=NullPool,
+        connect_args={"check_same_thread": False, "timeout": 30},
+    )
+    session_factory = async_sessionmaker(
+        engine,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autocommit=False,
+        autoflush=False,
+    )
+
+    async with engine.begin() as conn:
+        await conn.execute(text("PRAGMA journal_mode=WAL;"))
+        await conn.execute(text("PRAGMA foreign_keys=ON;"))
+        await conn.run_sync(Base.metadata.create_all)
+
+    async with session_factory() as seed_session:
+        student = Student(
+            id="std_multiturn_01",
+            nickname="Rohan",
+            education_level="school",
+            grade_or_year=10,
+            group_stream=None,
+            preferred_language="te-IN",
+            recovery_code_hash=hash_secret(
+                "word1 word2 word3 word4 word5 word6 word7 word8 word9 word10 word11 word12"
+            ),
+        )
+        src = CurriculumSource(
+            id="csrc_test_multitopic",
+            board_or_state="NCERT",
+            academic_year="2024-25",
+            textbook_title="Class 10 Science & Math",
+            textbook_edition="2024",
+            publication_source="NCERT",
+            document_ref="REF-SM10",
+        )
+        sub_math = Subject(
+            id="csub_test_math_multi",
+            name="Mathematics",
+            education_level="school",
+            group_stream=None,
+        )
+        sub_sci = Subject(
+            id="csub_test_sci_multi",
+            name="Science",
+            education_level="school",
+            group_stream=None,
+        )
+        top_a = Topic(
+            id="ctop_test_topic_a",
+            source_id="csrc_test_multitopic",
+            subject_id="csub_test_math_multi",
+            grade_or_year=10,
+            chapter_number=4,
+            chapter_title="Quadratic Equations",
+            verified_formulas_json="b^2 - 4ac",
+            learning_objectives_json='["Roots of quadratic equation"]',
+        )
+        top_b = Topic(
+            id="ctop_test_topic_b",
+            source_id="csrc_test_multitopic",
+            subject_id="csub_test_sci_multi",
+            grade_or_year=10,
+            chapter_number=10,
+            chapter_title="Light Reflection and Refraction",
+            verified_formulas_json="1/f = 1/v + 1/u",
+            learning_objectives_json='["Reflection and refraction laws"]',
+        )
+        quiz_a = Quiz(
+            id="quiz_test_g_a",
+            session_id="sess_test_g",
+            student_id=student.id,
+            topic_id=top_a.id,
+            difficulty="medium",
+            status="in_progress",
+        )
+        qq_a = QuizQuestion(
+            id="qq_test_g_a",
+            quiz_id="quiz_test_g_a",
+            student_id=student.id,
+            question_text="Formula?",
+            expected_answer="b^2 - 4ac",
+            hint="h",
+            difficulty="medium",
+        )
+        sess = ConversationSession(
+            id="sess_test_g",
+            student_id=student.id,
+            active_subject="Math",
+            active_topic=top_a.chapter_title,
+            active_quiz_id="quiz_test_g_a",
+            active_question_id="qq_test_g_a",
+        )
+        seed_session.add_all([student, src, sub_math, sub_sci, top_a, top_b, quiz_a, qq_a, sess])
+        await seed_session.commit()
+
+    token, _ = create_access_token(student.id)
     headers = {"Authorization": f"Bearer {token}"}
 
-    quiz_a = Quiz(id="quiz_test_g_a", session_id="sess_test_g", student_id=school_student.id, topic_id=top_a.id, difficulty="medium", status="in_progress")
-    qq_a = QuizQuestion(id="qq_test_g_a", quiz_id="quiz_test_g_a", student_id=school_student.id, question_text="Formula?", expected_answer="b^2 - 4ac", hint="h", difficulty="medium")
-    sess = ConversationSession(id="sess_test_g", student_id=school_student.id, active_subject="Math", active_topic=top_a.chapter_title, active_quiz_id="quiz_test_g_a", active_question_id="qq_test_g_a")
-    db_session.add_all([quiz_a, qq_a, sess])
-    await db_session.commit()
-
-    import asyncio
     mock_llm = MagicMock()
     mock_llm.generate = AsyncMock(return_value=LLMResponse(
         content='{"is_correct": true, "score": 1.0, "feedback": "Great!", "step_by_step_solution": "b^2-4ac"}',
@@ -992,36 +1088,64 @@ async def test_concurrent_answer_and_topic_switch(client, db_session, school_stu
         latency_ms=60.0,
         parsed_json=EvaluationResultSchema(is_correct=True, score=1.0, feedback="Great!"),
     ))
+
+    async def override_get_db():
+        async with session_factory() as session:
+            try:
+                yield session
+            except Exception:
+                await session.rollback()
+                raise
+            finally:
+                await session.close()
+
+    missing_state = object()
+    orig_dependency_overrides = dict(app.dependency_overrides)
+    orig_llm = getattr(app.state, "llm_service", missing_state)
+    app.dependency_overrides[get_db] = override_get_db
     app.state.llm_service = mock_llm
 
-    # Fire concurrent requests: one answers Topic A, the other switches to Topic B
-    req1 = client.post(
-        "/api/v1/tutor/turn",
-        json={"session_id": sess.id, "user_message": "b^2 - 4ac", "active_topic_id": top_a.id},
-        headers=headers,
-    )
-    req2 = client.post(
-        "/api/v1/tutor/turn",
-        json={"session_id": sess.id, "user_message": "Explain light reflection", "active_topic_id": top_b.id},
-        headers=headers,
-    )
+    try:
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as isolated_client:
+            # Fire concurrent requests: one answers Topic A, the other switches to Topic B
+            req1 = isolated_client.post(
+                "/api/v1/tutor/turn",
+                json={"session_id": sess.id, "user_message": "b^2 - 4ac", "active_topic_id": top_a.id},
+                headers=headers,
+            )
+            req2 = isolated_client.post(
+                "/api/v1/tutor/turn",
+                json={"session_id": sess.id, "user_message": "Explain light reflection", "active_topic_id": top_b.id},
+                headers=headers,
+            )
 
-    responses = await asyncio.gather(req1, req2, return_exceptions=True)
-    for r in responses:
-        assert not isinstance(r, Exception)
-        assert r.status_code == 200
+            responses = await asyncio.gather(req1, req2, return_exceptions=True)
+            for r in responses:
+                assert not isinstance(r, Exception)
+                assert r.status_code == 200
 
-    # Verify Topic B mastery was NEVER corrupted with Topic A evaluation
-    prog_b = (await db_session.execute(
-        select(LearningProgress).where(
-            LearningProgress.student_id == school_student.id,
-            LearningProgress.topic_id == top_b.id,
-        )
-    )).scalar_one_or_none()
-    assert prog_b is None
+        async with session_factory() as verify_session:
+            # Verify Topic B mastery was NEVER corrupted with Topic A evaluation
+            prog_b = (await verify_session.execute(
+                select(LearningProgress).where(
+                    LearningProgress.student_id == student.id,
+                    LearningProgress.topic_id == top_b.id,
+                )
+            )).scalar_one_or_none()
+            assert prog_b is None
 
-    # Verify at most one answer record was created for Topic A
-    answers_a = (await db_session.execute(
-        select(StudentAnswer).where(StudentAnswer.question_id == qq_a.id)
-    )).scalars().all()
-    assert len(answers_a) <= 1
+            # Verify at most one answer record was created for Topic A
+            answers_a = (await verify_session.execute(
+                select(StudentAnswer).where(StudentAnswer.question_id == qq_a.id)
+            )).scalars().all()
+            assert len(answers_a) <= 1
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(orig_dependency_overrides)
+        if orig_llm is missing_state:
+            if hasattr(app.state, "llm_service"):
+                delattr(app.state, "llm_service")
+        else:
+            app.state.llm_service = orig_llm
+        await engine.dispose()
