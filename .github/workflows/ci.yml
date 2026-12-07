@@ -285,6 +285,9 @@ jobs:
           GEMINI_API_KEY: ci_placeholder_key
           GNANI_API_KEY: ci_placeholder_key
           TLS_CERTS_DIR: /tmp/ci_unused_certs
+          REDIS_PASSWORD: ci_placeholder_not_prod
+          MINIO_ROOT_USER: ci_placeholder_not_prod
+          MINIO_ROOT_PASSWORD: ci_placeholder_not_prod
         run: |
           mkdir -p /tmp/ci_unused_certs
           docker compose -f compose.staging.yaml config --quiet
