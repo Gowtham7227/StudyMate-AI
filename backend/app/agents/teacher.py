@@ -10,6 +10,7 @@ from langchain_core.runnables import RunnableConfig
 
 from backend.app.agents.state import (
     AgentState,
+    format_compact_knowledge_signals,
     record_agent_trace,
     resolve_student_tier_profile,
 )
@@ -353,6 +354,8 @@ class TeachingAgent:
             misc_context = f"\nKnown Student Misconceptions on this Topic (proactively address and clarify):\n{misc_bullets}\n"
 
         pref_context = f"\nLearner Preferences:\n- Explanation Depth: {depth}\n- Learning Style: {style}\n"
+        knowledge_signals = format_compact_knowledge_signals(state)
+        kp_context = f"\n{knowledge_signals}" if knowledge_signals else ""
 
         if eval_result and not eval_result.get("is_correct", True):
             prompt = (
@@ -363,7 +366,8 @@ class TeachingAgent:
                 f"Question Asked: {state.get('quiz_question', {}).get('question_text', '')}.\n"
                 f"Student Answered: {state.get('student_answer', '')}.\n"
                 f"Diagnosed Misconception: {eval_result.get('misconception', 'Incorrect calculation')}.\n"
-                f"{pref_context}\n"
+                f"{pref_context}"
+                f"{kp_context}\n"
                 f"Guidelines:\n"
                 f"1. Explain the misconception kindly in {lang}.\n"
                 f"2. Present the correct formula in LaTeX ($$...$$).\n"
@@ -379,7 +383,8 @@ class TeachingAgent:
                 f"Student Query: {state.get('user_message', 'Explain this topic')}.\n"
                 f"Preferred Language: {lang}.\n"
                 f"{misc_context}"
-                f"{pref_context}\n"
+                f"{pref_context}"
+                f"{kp_context}\n"
                 f"Structure your response with clear headings, intuition, display LaTeX equations ($$...$$), "
                 f"notation breakdown with units, a step-by-step worked example, and a knowledge-check question."
             )

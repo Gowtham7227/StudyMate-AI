@@ -2,6 +2,7 @@ from typing import Optional, Dict, Any
 from backend.app.agents.state import (
     AgentState,
     WorkflowType,
+    format_compact_knowledge_signals,
     record_agent_trace,
     resolve_student_tier_profile,
 )
@@ -115,10 +116,12 @@ class StudyPlanner:
             rev_note = f" Spaced repetition revision is currently DUE for: {state.get('active_topic_name', 'current topic')}. Prioritize this topic in the schedule."
 
         topic_note = f" Active Topic: {state['active_topic_name']}." if state.get("active_topic_name") else ""
+        knowledge_signals = format_compact_knowledge_signals(state)
         prompt = (
             f"Generate a daily study plan for {student_label}.{topic_note} "
             f"Preferred response language: {lang}. "
             f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}"
+            + (f"\n{knowledge_signals}" if knowledge_signals else "")
         )
 
         try:

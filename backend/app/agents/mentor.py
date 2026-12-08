@@ -1,6 +1,11 @@
 import re
 from typing import Optional, Dict, Any
-from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
+from backend.app.agents.state import (
+    AgentState,
+    WorkflowType,
+    format_compact_knowledge_signals,
+    record_agent_trace,
+)
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
 from backend.app.services.llm_service import (
     invoke_llm_generate,
@@ -310,12 +315,14 @@ class StudentMentor:
             perf = state.get("performance_analysis") or {}
             m_score = round(float(perf.get("new_mastery", 0.5)) * 100)
             status_txt = perf.get("status", "Practicing")
+            knowledge_signals = format_compact_knowledge_signals(state)
             prompt = (
                 f"Present a student-friendly learning progress review for {name}, a {tier} grade {grade} student.\n"
                 f"Topic: {state.get('active_topic_name', 'Current Subject')}.\n"
                 f"Current Mastery Score: {m_score}% (Status: {status_txt}).\n"
                 f"Weak concepts: {perf.get('weak_concepts', [])}.\n"
                 f"Language: {lang}.\n"
+                f"{knowledge_signals}"
                 f"{resolved_praise}\n"
                 f"Directives:\n"
                 f"1. Explain this score warmly and encouragingly in 2-3 sentences.\n"

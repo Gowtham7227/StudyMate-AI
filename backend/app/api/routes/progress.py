@@ -12,6 +12,7 @@ from backend.app.db.models.student import Student
 from backend.app.db.models.progress import LearningProgress
 from backend.app.db.models.quiz import Quiz, QuizQuestion, StudentAnswer, EvaluationResult
 from backend.app.services.curriculum_service import CurriculumService
+from backend.app.services.knowledge_profile_service import KnowledgeProfileService
 from backend.app.services.learner_memory_service import LearnerMemoryService
 from backend.app.api.security import get_db, get_current_student
 
@@ -160,6 +161,11 @@ async def get_progress_summary(
             "last_practiced_at": p.last_practiced_at.isoformat() if p.last_practiced_at else None,
         })
 
+    knowledge_profile = await KnowledgeProfileService.build_student_knowledge_profile(
+        session=session,
+        student_id=current_student.id,
+    )
+
     return {
         "student_id": current_student.id,
         "student_nickname": current_student.nickname,
@@ -176,7 +182,45 @@ async def get_progress_summary(
         "subject_breakdown": subject_breakdown,
         "weak_topics": weak_topics_list[:5],
         "recent_activity": recent_activity,
+        "knowledge_profile": knowledge_profile,
     }
+
+
+@router.get("/knowledge-profile")
+async def get_knowledge_profile(
+    topic_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Fetch deterministic, student-specific Knowledge & Mastery Profile across practiced topics,
+    or scoped to an explicit aligned `topic_id`.
+    """
+    if topic_id:
+        is_aligned = await CurriculumService.validate_topic_alignment(
+            session=session, student_id=current_student.id, topic_id=topic_id
+        )
+        if not is_aligned:
+            topic_exists = await CurriculumService.get_topic_by_id(session, topic_id)
+            if topic_exists is None:
+                return {
+                    "student_id": current_student.id,
+                    "active_topic": {
+                        "topic_id": topic_id,
+                        "exists": False,
+                        "status": "unknown_topic",
+                    },
+                }
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Topic does not belong to the student's enrolled grade/stream syllabus.",
+            )
+
+    return await KnowledgeProfileService.build_student_knowledge_profile(
+        session=session,
+        student_id=current_student.id,
+        active_topic_id=topic_id,
+    )
 
 
 @router.get("/topics")
@@ -325,6 +369,12 @@ async def get_topic_progress_detail(
             "evaluated_at": ev.evaluated_at.isoformat() if ev.evaluated_at else None,
         })
 
+    knowledge_signals = await KnowledgeProfileService.get_topic_mastery_profile(
+        session=session,
+        student_id=current_student.id,
+        topic_id=topic_id,
+    )
+
     return {
         "topic_id": topic.id,
         "subject_id": topic.subject_id,
@@ -341,6 +391,7 @@ async def get_topic_progress_detail(
         "last_practiced_at": last_dt,
         "status": status_str,
         "recent_evaluations": recent_evaluations,
+        "knowledge_signals": knowledge_signals,
     }
 
 

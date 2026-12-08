@@ -5,6 +5,10 @@ from backend.app.agents.state import (
     record_agent_trace,
     should_invoke_teacher_remediation,
 )
+from backend.app.services.knowledge_profile_service import (
+    compute_evidence_confidence,
+    compute_score_trend,
+)
 
 class PerformanceAnalyst:
     """
@@ -69,6 +73,24 @@ class PerformanceAnalyst:
             WorkflowType.CONCEPT_REMEDIATION.value,
         )
 
+        # Integrate compact KnowledgeProfile insights without inventing historical metrics
+        kp = state.get("knowledge_profile") if isinstance(state.get("knowledge_profile"), dict) else None
+        active_tp = kp.get("active_topic") if isinstance(kp, dict) and isinstance(kp.get("active_topic"), dict) else None
+        if active_tp is not None:
+            knowledge_status = active_tp.get("status", "not_started")
+            evidence_level = active_tp.get("evidence_level", "none")
+            confidence_score = active_tp.get("confidence_score", 0.0)
+            trend = active_tp.get("trend", "insufficient_data")
+        elif "score" in eval_result:
+            # Single unpersisted turn evaluation -> explicitly insufficient sample confidence
+            evidence_level, confidence_score = compute_evidence_confidence(1)
+            knowledge_status = "insufficient_evidence"
+            trend, _ = compute_score_trend([score])
+        else:
+            evidence_level, confidence_score = "none", 0.0
+            knowledge_status = "not_started"
+            trend = "insufficient_data"
+
         analysis = {
             "topic_id": state.get("active_topic_id"),
             "topic_name": state.get("active_topic_name", "General"),
@@ -76,6 +98,10 @@ class PerformanceAnalyst:
             "previous_mastery": current_mastery,
             "new_mastery": new_mastery,
             "status": status,
+            "knowledge_status": knowledge_status,
+            "evidence_level": evidence_level,
+            "confidence_score": confidence_score,
+            "trend": trend,
             "recommended_difficulty": rec_diff,
             "needs_remediation": not is_correct or new_mastery < 0.6,
             "deeper_teaching_needed": deeper_needed if is_eval_remediation else False,
@@ -83,6 +109,14 @@ class PerformanceAnalyst:
             "recommendation": recommendation,
             "weak_concepts": weak,
         }
+        if kp is not None:
+            analysis["strong_topics"] = kp.get("strong_topics", [])
+            analysis["weak_topic_profiles"] = kp.get("weak_topics", [])
+            analysis["revision_due_topics"] = kp.get("revision_due_topics", [])
+            analysis["insufficient_evidence_topics"] = kp.get("insufficient_evidence_topics", [])
+            analysis["repeated_misconceptions"] = kp.get("repeated_misconceptions", [])
+            analysis["improving_topics"] = kp.get("improving_topics", [])
+            analysis["declining_topics"] = kp.get("declining_topics", [])
         if isinstance(prev_analysis.get("progress_metrics"), dict):
             analysis["progress_metrics"] = dict(prev_analysis["progress_metrics"])
         for extra_key in ("verified_metrics", "questions_answered", "average_score_pct", "practice_count"):

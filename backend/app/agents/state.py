@@ -123,6 +123,7 @@ class AgentState(TypedDict, total=False):
     learning_history: Optional[List[Dict[str, Any]]]
     recommended_difficulty: Optional[str]
     performance_analysis: Optional[Dict[str, Any]]  # Preserved
+    knowledge_profile: Optional[Dict[str, Any]]
 
     # -------------------------------------------------------------------------
     # 8. Orchestration, Safeguards & Execution Tracing
@@ -380,3 +381,51 @@ def resolve_student_tier_profile(
         "group_stream": None,
         "label": "a student (tier/grade unspecified)",
     }
+
+
+def format_compact_knowledge_signals(state: AgentState) -> str:
+    """
+    Format a bounded, privacy-safe summary of the student's Knowledge & Mastery Profile
+    for downstream agent prompts without leaking raw answers or conversation history.
+    """
+    kp = state.get("knowledge_profile")
+    if not isinstance(kp, dict):
+        return ""
+
+    parts: List[str] = []
+    strong = [x.get("topic_title") for x in (kp.get("strong_topics") or [])[:3] if x.get("topic_title")]
+    weak = [x.get("topic_title") for x in (kp.get("weak_topics") or [])[:3] if x.get("topic_title")]
+    rev_due = [x.get("topic_title") for x in (kp.get("revision_due_topics") or [])[:3] if x.get("topic_title")]
+    insuff = [x.get("topic_title") for x in (kp.get("insufficient_evidence_topics") or [])[:3] if x.get("topic_title")]
+    declining = [x.get("topic_title") for x in (kp.get("declining_topics") or [])[:3] if x.get("topic_title")]
+    rep_misc = [
+        f"{x.get('title')} ({x.get('occurrence_count')}x)"
+        for x in (kp.get("repeated_misconceptions") or [])[:3]
+        if x.get("title")
+    ]
+
+    if strong:
+        parts.append(f"- Strong topics: {', '.join(strong)}")
+    if weak:
+        parts.append(f"- Weak topics needing practice: {', '.join(weak)}")
+    if rev_due:
+        parts.append(f"- Topics due for revision: {', '.join(rev_due)}")
+    if insuff:
+        parts.append(f"- Insufficient-evidence topics (<3 attempts): {', '.join(insuff)}")
+    if declining:
+        parts.append(f"- Recent declining trend in: {', '.join(declining)}")
+    if rep_misc:
+        parts.append(f"- Repeated misconceptions: {', '.join(rep_misc)}")
+
+    active_tp = kp.get("active_topic")
+    if isinstance(active_tp, dict) and active_tp.get("topic_title"):
+        t_status = active_tp.get("status")
+        t_trend = active_tp.get("trend")
+        t_ev = active_tp.get("evidence_level")
+        parts.append(
+            f"- Active topic ({active_tp['topic_title']}): status={t_status}, evidence={t_ev}, trend={t_trend}"
+        )
+
+    if not parts:
+        return ""
+    return "Knowledge Profile Signals:\n" + "\n".join(parts) + "\n"

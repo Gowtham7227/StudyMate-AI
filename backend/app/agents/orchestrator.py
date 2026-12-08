@@ -186,6 +186,8 @@ class MasterOrchestrator:
             state["student_answer"] = msg
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS.get(wf, 2)
+            if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
+                await self._hydrate_knowledge_profile(state)
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
@@ -201,6 +203,8 @@ class MasterOrchestrator:
                 await self._hydrate_student_progress_metrics(state, msg)
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+            if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
+                await self._hydrate_knowledge_profile(state)
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
@@ -213,6 +217,8 @@ class MasterOrchestrator:
             wf = WorkflowType.STUDENT_MENTORSHIP.value
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+            if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
+                await self._hydrate_knowledge_profile(state)
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
@@ -228,6 +234,8 @@ class MasterOrchestrator:
                 wf = WorkflowType.STUDY_PLANNING.value
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+            if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
+                await self._hydrate_knowledge_profile(state)
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
@@ -342,6 +350,19 @@ class MasterOrchestrator:
 
         state["workflow"] = wf
         state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS.get(wf, 1)
+        if (
+            self.db_session
+            and state.get("student_id")
+            and state.get("knowledge_profile") is None
+            and wf
+            in (
+                WorkflowType.CONCEPT_REMEDIATION.value,
+                WorkflowType.COLLABORATIVE_LEARNING.value,
+                WorkflowType.DIRECT_TEACHING.value,
+                WorkflowType.QUIZ_GENERATION.value,
+            )
+        ):
+            await self._hydrate_knowledge_profile(state)
         record_agent_trace(
             state=state,
             agent_name="orchestrator",
@@ -460,8 +481,32 @@ class MasterOrchestrator:
                 "topic_questions_answered": topic_questions_answered,
             }
             state["performance_analysis"] = perf_prev
+            await self._hydrate_knowledge_profile(state)
         except Exception as exc:
             import logging
             logging.getLogger("uvicorn.error").warning(
                 "Progress metric hydration in orchestrator skipped cleanly: %s", type(exc).__name__
+            )
+
+    async def _hydrate_knowledge_profile(self, state: AgentState) -> None:
+        """
+        Hydrate compact, strictly student-scoped KnowledgeProfile into `AgentState`
+        reusing existing progress, evaluation, and misconception tables cleanly.
+        """
+        student_id = state.get("student_id")
+        if not self.db_session or not student_id:
+            return
+        try:
+            from backend.app.services.knowledge_profile_service import KnowledgeProfileService
+
+            profile = await KnowledgeProfileService.build_student_knowledge_profile(
+                self.db_session,
+                student_id=student_id,
+                active_topic_id=state.get("active_topic_id"),
+            )
+            state["knowledge_profile"] = profile
+        except Exception as exc:
+            import logging
+            logging.getLogger("uvicorn.error").warning(
+                "Knowledge profile hydration skipped cleanly: %s", type(exc).__name__
             )
