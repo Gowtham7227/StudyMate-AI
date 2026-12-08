@@ -139,6 +139,8 @@ class AgentState(TypedDict, total=False):
     hop_count: int
     llm_call_count: int
     max_llm_budget: int
+    llm_usage_events: List[Dict[str, Any]]
+    token_usage_summary: Optional[Dict[str, Any]]
     completion_status: Optional[str]
     is_terminal: bool
     error: Optional[str]

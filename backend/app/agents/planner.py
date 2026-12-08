@@ -1,5 +1,6 @@
 from typing import Optional, Dict, Any
 from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
+from backend.app.services.token_observability import record_agent_llm_usage
 
 STUDY_PLANNER_SYSTEM_INSTRUCTION = """
 You are an expert Academic Study Planner for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
@@ -75,6 +76,14 @@ class StudyPlanner:
                     prompt=prompt,
                     system_instruction=STUDY_PLANNER_SYSTEM_INSTRUCTION,
                     temperature=0.5,
+                )
+                record_agent_llm_usage(
+                    state,
+                    agent_name="study_planner",
+                    model=getattr(res, "model", None),
+                    usage=getattr(res, "usage", None),
+                    latency_ms=getattr(res, "latency_ms", None),
+                    streamed=False,
                 )
                 state["final_response"] = res.content
                 state["study_plan_output"] = {

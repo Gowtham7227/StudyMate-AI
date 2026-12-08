@@ -32,6 +32,10 @@ from backend.app.db.session import supports_row_locking
 from backend.app.api.routes.audio import STORAGE_DIR
 from backend.app.config import get_max_tts_concurrency, sanitize_error_for_log
 from backend.app.services.observability import get_current_trace_context
+from backend.app.services.token_observability import (
+    record_usage_telemetry,
+    summarize_llm_usage,
+)
 from backend.app.services.audio_cleanup_service import (
     is_safe_audio_path,
     create_exclusive_audio_file,
@@ -391,6 +395,8 @@ async def execute_tutor_turn(
         "maximum_loop_count": 3,
         "llm_call_count": 0,
         "max_llm_budget": 1,
+        "llm_usage_events": [],
+        "token_usage_summary": None,
         "is_terminal": False,
         "quiz_question": pending_quiz_dict,
         "performance_analysis": {
@@ -406,6 +412,17 @@ async def execute_tutor_turn(
     graph = create_agent_graph(llm_service=llm_service, db_session=db)
     async with acquire_ai_concurrency_slot("llm", max_concurrency=16, env_var="MAX_CONCURRENT_LLM_PER_WORKER"):
         result_state = await graph.ainvoke(initial_state)
+
+    usage_summary = summarize_llm_usage(result_state, correlation_id=req_corr_id)
+    token_usage_json_str = json.dumps(usage_summary, separators=(",", ":"))
+    telemetry_sink = getattr(getattr(request.app, "state", None), "telemetry_sink", None)
+    record_usage_telemetry(
+        telemetry_sink,
+        usage_summary,
+        component="tutor",
+        correlation_id=req_corr_id,
+        trace_id=req_trace_id,
+    )
 
     # If topic was dynamically resolved by MasterOrchestrator, link it
     resolved_tid = result_state.get("active_topic_id")
@@ -429,7 +446,6 @@ async def execute_tutor_turn(
             detail="Tutor teaching agent encountered a temporary service issue. Please try again.",
         )
 
-    telemetry_sink = getattr(getattr(request.app, "state", None), "telemetry_sink", None)
     if telemetry_sink is not None:
         telemetry_sink.record_event(
             "tutor_turn",
@@ -592,6 +608,7 @@ async def execute_tutor_turn(
             agent_response=final_reply,
             spoken_response=speech_text,
             intent=workflow,
+            token_usage_json=token_usage_json_str,
             created_at=now,
         )
         db.add(turn)

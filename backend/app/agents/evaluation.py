@@ -4,6 +4,7 @@ import re
 from backend.app.agents.state import AgentState, record_agent_trace
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
 from backend.app.services.speech_cleaner import clean_text_for_speech
+from backend.app.services.token_observability import record_agent_llm_usage
 
 class EvaluationResultSchema(BaseModel):
     is_correct: bool = Field(description="True if student answer demonstrates mastery, else False")
@@ -133,6 +134,14 @@ class EvaluationAgent:
                     system_instruction=EVALUATION_SYSTEM_INSTRUCTION,
                     temperature=0.2,
                     json_schema=EvaluationResultSchema,
+                )
+                record_agent_llm_usage(
+                    state,
+                    agent_name="evaluation_agent",
+                    model=getattr(res, "model", None),
+                    usage=getattr(res, "usage", None),
+                    latency_ms=getattr(res, "latency_ms", None),
+                    streamed=False,
                 )
                 if res.parsed_json and isinstance(res.parsed_json, EvaluationResultSchema):
                     eval_data = res.parsed_json.model_dump()

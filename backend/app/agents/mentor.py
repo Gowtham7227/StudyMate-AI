@@ -1,5 +1,6 @@
 from typing import Optional, Dict, Any
 from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
+from backend.app.services.token_observability import record_agent_llm_usage
 
 MENTOR_SYSTEM_INSTRUCTION = """
 You are an empathetic, inspiring Student Mentor for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
@@ -103,6 +104,14 @@ class StudentMentor:
                     prompt=prompt,
                     system_instruction=MENTOR_SYSTEM_INSTRUCTION,
                     temperature=0.7,
+                )
+                record_agent_llm_usage(
+                    state,
+                    agent_name="student_mentor",
+                    model=getattr(res, "model", None),
+                    usage=getattr(res, "usage", None),
+                    latency_ms=getattr(res, "latency_ms", None),
+                    streamed=False,
                 )
                 if wf == WorkflowType.STUDY_PLANNING_WITH_MENTOR.value:
                     existing = state.get("final_response", "")

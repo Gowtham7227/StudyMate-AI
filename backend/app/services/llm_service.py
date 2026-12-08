@@ -31,6 +31,10 @@ class TokenUsage(BaseModel):
     prompt_tokens: int = 0
     candidate_tokens: int = 0
     total_tokens: int = 0
+    usage_available: bool = True
+    prompt_tokens_available: Optional[bool] = None
+    candidate_tokens_available: Optional[bool] = None
+    total_tokens_available: Optional[bool] = None
 
 class LLMResponse(BaseModel):
     content: str
@@ -78,6 +82,8 @@ class LLMStreamError(LLMStreamEvent):
     message: str
     is_transient: bool = True
     partial_text_len: int = 0
+    usage: Optional[TokenUsage] = None
+    latency_ms: float = 0.0
 
 
 LLMStreamEventUnion = Annotated[
@@ -284,10 +290,27 @@ class GeminiAdapter(LLMService):
         meta = getattr(response, "usage_metadata", None) if response else None
         if not meta:
             return None
+
+        def _opt_int(val: Any) -> Optional[int]:
+            if isinstance(val, int) and not isinstance(val, bool) and val >= 0:
+                return val
+            return None
+
+        p_tok = _opt_int(getattr(meta, "prompt_token_count", None))
+        c_tok = _opt_int(getattr(meta, "candidates_token_count", None))
+        t_tok = _opt_int(getattr(meta, "total_token_count", None))
+
+        if p_tok is None and c_tok is None and t_tok is None:
+            return None
+
         return TokenUsage(
-            prompt_tokens=getattr(meta, "prompt_token_count", 0) or 0,
-            candidate_tokens=getattr(meta, "candidates_token_count", 0) or 0,
-            total_tokens=getattr(meta, "total_token_count", 0) or 0,
+            prompt_tokens=p_tok if p_tok is not None else 0,
+            candidate_tokens=c_tok if c_tok is not None else 0,
+            total_tokens=t_tok if t_tok is not None else 0,
+            usage_available=True,
+            prompt_tokens_available=(p_tok is not None),
+            candidate_tokens_available=(c_tok is not None),
+            total_tokens_available=(t_tok is not None),
         )
 
     def _is_model_suppressed(self, model_name: str) -> bool:
@@ -490,7 +513,12 @@ class GeminiAdapter(LLMService):
         latency_ms = (time.perf_counter() - t0) * 1000.0
 
         raw_text = (response.text or "").strip() if response else ""
-        usage = self._extract_usage(response) or TokenUsage()
+        usage = self._extract_usage(response) or TokenUsage(
+            usage_available=False,
+            prompt_tokens_available=False,
+            candidate_tokens_available=False,
+            total_tokens_available=False,
+        )
 
         parsed_json_obj = None
         if json_schema and raw_text:
@@ -584,7 +612,12 @@ class GeminiAdapter(LLMService):
             accumulated_chars = 0
             seq_idx = 0
             first_token_ms: Optional[float] = None
-            usage = TokenUsage()
+            usage = TokenUsage(
+                usage_available=False,
+                prompt_tokens_available=False,
+                candidate_tokens_available=False,
+                total_tokens_available=False,
+            )
             emitted_any_delta = False
 
             chunk_iter = (
@@ -639,6 +672,8 @@ class GeminiAdapter(LLMService):
                         message=str(exc),
                         is_transient=True,
                         partial_text_len=accumulated_chars,
+                        usage=usage if usage.usage_available else None,
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                     )
                     return
                 continue
@@ -654,6 +689,8 @@ class GeminiAdapter(LLMService):
                         message=str(exc),
                         is_transient=True,
                         partial_text_len=accumulated_chars,
+                        usage=usage if usage.usage_available else None,
+                        latency_ms=round((time.perf_counter() - t0) * 1000.0, 2),
                     )
                     return
                 continue

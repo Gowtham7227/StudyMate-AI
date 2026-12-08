@@ -121,6 +121,11 @@ from backend.app.services.observability import (
     get_current_trace_context,
     normalize_correlation_id,
 )
+from backend.app.services.token_observability import (
+    merge_usage_events,
+    record_usage_telemetry,
+    summarize_llm_usage,
+)
 from backend.app.services.shutdown import get_shutdown_coordinator
 from backend.app.services.tts_service import split_sentences_for_speech
 from backend.app.services.voice_coordinator import (
@@ -718,6 +723,7 @@ async def commit_cognitive_turn_atomic(
     agent_name: str,
     intent: str,
     latency_breakdown: Optional[Dict[str, Any]] = None,
+    token_usage_json: Optional[str] = None,
     turn_gen_id: Optional[int] = None,
     interrupted: bool = False,
     played_ms: Optional[float] = None,
@@ -801,6 +807,7 @@ async def commit_cognitive_turn_atomic(
                             spoken_response=spoken_response,
                             intent=intent or "DIRECT_TEACHING",
                             latency_breakdown_json=latency_json_str,
+                            token_usage_json=token_usage_json,
                             created_at=now,
                         )
                         .on_conflict_do_update(
@@ -811,6 +818,7 @@ async def commit_cognitive_turn_atomic(
                                 "agent_name": agent_name or "TeacherAgent",
                                 "intent": intent or "DIRECT_TEACHING",
                                 "latency_breakdown_json": latency_json_str,
+                                "token_usage_json": token_usage_json,
                             },
                         )
                     )
@@ -854,8 +862,13 @@ class _VoiceStreamSink:
         self.deltas_dropped: int = 0
         self.sentences_enqueued: int = 0
         self.errors: List[TeachingStreamErrorEvent] = []
+        self.llm_usage_events: List[Dict[str, Any]] = []
         self._text_closed = False
         self._tts_closed = False
+
+    def on_llm_usage(self, usage_event: Dict[str, Any]) -> None:
+        if isinstance(usage_event, dict) and usage_event:
+            self.llm_usage_events = merge_usage_events(self.llm_usage_events, [usage_event])
 
     def is_turn_active(self) -> bool:
         return (
@@ -1443,6 +1456,8 @@ async def _execute_cognitive_turn_scoped(
     tts_consumer_task: Optional[asyncio.Task] = None
     commit_exc: Optional[BaseException] = None
     eval_commit_exc: Optional[BaseException] = None
+    result_state: Dict[str, Any] = {}
+    recorded_usage_summary: Optional[Dict[str, Any]] = None
 
     try:
         student = None
@@ -1579,6 +1594,8 @@ async def _execute_cognitive_turn_scoped(
             "maximum_loop_count": 3,
             "llm_call_count": 0,
             "max_llm_budget": 1,
+            "llm_usage_events": [],
+            "token_usage_summary": None,
             "is_terminal": False,
             "quiz_question": pending_quiz_dict,
             "pending_quiz": pending_quiz_dict,
@@ -1859,6 +1876,16 @@ async def _execute_cognitive_turn_scoped(
             turn_telemetry.mark_cancelled("superseded")
             return
 
+        merged_usage_events = merge_usage_events(
+            result_state.get("llm_usage_events"),
+            sink.llm_usage_events if sink is not None else None,
+        )
+        recorded_usage_summary = summarize_llm_usage(
+            merged_usage_events,
+            correlation_id=trace_ctx.correlation_id,
+        )
+        token_usage_json_str = json.dumps(recorded_usage_summary, separators=(",", ":"))
+
         # 4. Cognitive Commit Boundary: Atomic persistence shielded from cancellation
         commit_task = asyncio.create_task(
             commit_cognitive_turn_atomic(
@@ -1871,6 +1898,7 @@ async def _execute_cognitive_turn_scoped(
                 agent_name=active_agent,
                 intent=workflow,
                 latency_breakdown=None,
+                token_usage_json=token_usage_json_str,
                 turn_gen_id=turn_gen_id,
                 interrupted=False,
                 played_ms=0.0,
@@ -2044,6 +2072,22 @@ async def _execute_cognitive_turn_scoped(
         logger.info("Streaming voice turn telemetry: %s", json.dumps(summary_dict))
         op_sink = getattr(getattr(websocket, "app", None), "state", None)
         tel_sink = getattr(op_sink, "telemetry_sink", None) if op_sink is not None else None
+        if recorded_usage_summary is None:
+            merged_usage_events = merge_usage_events(
+                result_state.get("llm_usage_events"),
+                sink.llm_usage_events if sink is not None else None,
+            )
+            recorded_usage_summary = summarize_llm_usage(
+                merged_usage_events,
+                correlation_id=trace_ctx.correlation_id,
+            )
+        record_usage_telemetry(
+            tel_sink,
+            recorded_usage_summary,
+            component="voice",
+            correlation_id=trace_ctx.correlation_id,
+            trace_id=trace_ctx.trace_id,
+        )
         if tel_sink is not None:
             tel_sink.record_event(
                 "voice_turn",

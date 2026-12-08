@@ -2,6 +2,8 @@ import asyncio
 import contextlib
 import logging
 import os
+import time
+import uuid
 from typing import Any, Dict, Optional
 
 from langchain_core.runnables import RunnableConfig
@@ -22,6 +24,7 @@ from backend.app.services.streaming_sentence_accumulator import (
     TeachingStreamDeltaEvent,
     TeachingStreamErrorEvent,
 )
+from backend.app.services.token_observability import record_agent_llm_usage
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -74,6 +77,7 @@ class TeachingAgent:
 
     async def _execute_streaming(
         self,
+        state: AgentState,
         prompt: str,
         teacher_timeout: float,
         eval_fb: str,
@@ -83,7 +87,8 @@ class TeachingAgent:
         """
         Consume LLM token stream incrementally, forward raw deltas and completed
         speech segments to `stream_sink`, and return the full raw Markdown string.
-        Guarantees deterministic generator cleanup on cancellation or mid-stream error.
+        Guarantees deterministic generator cleanup and honest stream usage recording
+        on completion, mid-stream error, or cancellation.
         """
         sentence_index = 0
         if eval_speech:
@@ -101,6 +106,11 @@ class TeachingAgent:
         accumulator = StreamingSentenceAccumulator()
         completed_event: Optional[LLMStreamCompleted] = None
         stream_error_event: Optional[LLMStreamError] = None
+        call_id = uuid.uuid4().hex[:12]
+        stream_t0 = time.perf_counter()
+        last_model: Optional[str] = None
+        last_usage: Any = None
+        interrupted = False
 
         raw_stream = self.llm_service.stream_generate(
             prompt=prompt,
@@ -108,31 +118,71 @@ class TeachingAgent:
             temperature=0.4,
             timeout=teacher_timeout,
         )
-        async with contextlib.aclosing(raw_stream) as llm_stream:
-            async for event in llm_stream:
-                if isinstance(event, LLMTokenDelta):
-                    await stream_sink.on_text_delta(
-                        TeachingStreamDeltaEvent(
-                            delta_text=event.delta_text,
-                            sequence_index=event.sequence_index,
-                        )
-                    )
-                    for spoken_seg, raw_seg in accumulator.add_delta_with_raw(event.delta_text):
-                        await stream_sink.on_sentence_ready(
-                            TeachingSentenceReadyEvent(
-                                speech_text=spoken_seg,
-                                raw_text=raw_seg,
-                                sentence_index=sentence_index,
-                                is_eval_prefix=False,
-                                is_final=False,
+        try:
+            async with contextlib.aclosing(raw_stream) as llm_stream:
+                async for event in llm_stream:
+                    if isinstance(event, LLMTokenDelta):
+                        if not last_model and isinstance(getattr(event, "model", None), str) and event.model:
+                            last_model = event.model
+                        await stream_sink.on_text_delta(
+                            TeachingStreamDeltaEvent(
+                                delta_text=event.delta_text,
+                                sequence_index=event.sequence_index,
                             )
                         )
-                        sentence_index += 1
-                elif isinstance(event, LLMStreamCompleted):
-                    completed_event = event
-                elif isinstance(event, LLMStreamError):
-                    stream_error_event = event
-                    break
+                        for spoken_seg, raw_seg in accumulator.add_delta_with_raw(event.delta_text):
+                            await stream_sink.on_sentence_ready(
+                                TeachingSentenceReadyEvent(
+                                    speech_text=spoken_seg,
+                                    raw_text=raw_seg,
+                                    sentence_index=sentence_index,
+                                    is_eval_prefix=False,
+                                    is_final=False,
+                                )
+                            )
+                            sentence_index += 1
+                    elif isinstance(event, LLMStreamCompleted):
+                        completed_event = event
+                        if isinstance(getattr(event, "model", None), str) and event.model:
+                            last_model = event.model
+                        last_usage = getattr(event, "usage", None)
+                    elif isinstance(event, LLMStreamError):
+                        stream_error_event = event
+                        interrupted = True
+                        if isinstance(getattr(event, "model", None), str) and event.model:
+                            last_model = event.model
+                        if getattr(event, "usage", None) is not None:
+                            last_usage = event.usage
+                        break
+        except asyncio.CancelledError:
+            interrupted = True
+            raise
+        except Exception:
+            interrupted = True
+            raise
+        finally:
+            measured_latency = (
+                completed_event.latency_ms
+                if (completed_event is not None and completed_event.latency_ms > 0)
+                else (
+                    stream_error_event.latency_ms
+                    if (stream_error_event is not None and getattr(stream_error_event, "latency_ms", 0.0) > 0)
+                    else round((time.perf_counter() - stream_t0) * 1000.0, 2)
+                )
+            )
+            usage_entry = record_agent_llm_usage(
+                state,
+                agent_name="teaching_agent",
+                model=last_model,
+                usage=last_usage,
+                latency_ms=measured_latency,
+                streamed=True,
+                interrupted=interrupted or (completed_event is None),
+                call_id=call_id,
+            )
+            on_usage_fn = getattr(stream_sink, "on_llm_usage", None)
+            if callable(on_usage_fn) and usage_entry:
+                on_usage_fn(usage_entry)
 
         if stream_error_event is not None:
             on_error_fn = getattr(stream_sink, "on_stream_error", None)
@@ -304,6 +354,7 @@ class TeachingAgent:
                         or (clean_text_for_speech(eval_fb) if eval_fb else "")
                     )
                     remediation_text = await self._execute_streaming(
+                        state=state,
                         prompt=prompt,
                         teacher_timeout=teacher_timeout,
                         eval_fb=eval_fb,
@@ -316,6 +367,14 @@ class TeachingAgent:
                         system_instruction=TEACHER_SYSTEM_INSTRUCTION,
                         temperature=0.4,
                         timeout=teacher_timeout,
+                    )
+                    record_agent_llm_usage(
+                        state,
+                        agent_name="teaching_agent",
+                        model=getattr(res, "model", None),
+                        usage=getattr(res, "usage", None),
+                        latency_ms=getattr(res, "latency_ms", None),
+                        streamed=False,
                     )
                     remediation_text = res.content
 

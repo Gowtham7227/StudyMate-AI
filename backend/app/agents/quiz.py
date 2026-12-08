@@ -3,6 +3,7 @@ from pydantic import BaseModel, Field
 from backend.app.agents.state import AgentState, record_agent_trace
 from backend.app.schemas.educational_content import ContentBlock
 from backend.app.services.speech_cleaner import clean_text_for_speech
+from backend.app.services.token_observability import record_agent_llm_usage
 
 class QuizQuestionSchema(BaseModel):
     question_text: str = Field(description="Clear quiz question preserving standard LaTeX math notation ($...$) where appropriate")
@@ -122,6 +123,14 @@ class QuizAgent:
                     system_instruction=QUIZ_AGENT_SYSTEM_INSTRUCTION,
                     temperature=0.4,
                     json_schema=QuizQuestionSchema,
+                )
+                record_agent_llm_usage(
+                    state,
+                    agent_name="quiz_agent",
+                    model=getattr(res, "model", None),
+                    usage=getattr(res, "usage", None),
+                    latency_ms=getattr(res, "latency_ms", None),
+                    streamed=False,
                 )
                 if res.parsed_json and isinstance(res.parsed_json, QuizQuestionSchema):
                     q_data = res.parsed_json.model_dump()
