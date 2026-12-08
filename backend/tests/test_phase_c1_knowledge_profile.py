@@ -587,3 +587,120 @@ async def test_c1_agent_workflow_integration_and_api_compatibility(client, db_se
     planner_prompt = mock_llm.generate.call_args.kwargs["prompt"]
     assert "Light" in planner_prompt
     assert "UNIQUE_PRIVATE_LIGHT_ERR" not in planner_prompt
+
+
+@pytest.mark.asyncio
+async def test_c1_within_turn_evaluation_prevents_stale_profile_signals(db_session: AsyncSession):
+    await seed_curriculum(db_session)
+    await _create_student(db_session, "std_c1_fresh_turn", "TurnFresh")
+    await _create_student(db_session, "std_c1_drop_turn", "TurnDrop")
+
+    t0 = datetime(2026, 12, 1, 10, 0, tzinfo=timezone.utc)
+    # Give std_c1_drop_turn 3 prior correct attempts on Quadratic Equations ("strong" at turn start)
+    await _add_evaluated_attempts(
+        db_session,
+        student_id="std_c1_drop_turn",
+        topic_id="top_math_10_quad",
+        attempts=[{"is_correct": True, "score": 0.95} for _ in range(3)],
+        base_time=t0,
+    )
+    await db_session.commit()
+
+    from backend.app.agents.evaluation import EvaluationResultSchema
+
+    # Case 1: 0 prior attempts -> Evaluation + Performance + Teacher within SAME turn
+    mock_llm = MagicMock()
+    mock_llm.generate = AsyncMock(
+        side_effect=[
+            LLMResponse(
+                content="Sign error",
+                model="gemini-3.5-flash",
+                usage=TokenUsage(prompt_tokens=60, candidate_tokens=20, total_tokens=80),
+                latency_ms=15.0,
+                parsed_json=EvaluationResultSchema(
+                    is_correct=False,
+                    score=0.2,
+                    misconception="Added 4ac instead of subtracting",
+                    feedback="Sign error in discriminant.",
+                ),
+            ),
+            LLMResponse(
+                content="Remedial explanation on discriminant sign.",
+                model="gemini-3.5-flash",
+                usage=TokenUsage(prompt_tokens=90, candidate_tokens=40, total_tokens=130),
+                latency_ms=25.0,
+            ),
+        ]
+    )
+    graph = create_agent_graph(llm_service=mock_llm, db_session=db_session)
+    res_fresh = await graph.ainvoke(
+        {
+            "student_id": "std_c1_fresh_turn",
+            "student_context": {"nickname": "TurnFresh", "education_level": "school", "grade_or_year": 10, "preferred_language": "en-IN"},
+            "active_topic_id": "top_math_10_quad",
+            "active_topic_name": "Quadratic Equations",
+            "verified_formulas_json": json.dumps(["D = b^2 - 4ac"]),
+            "quiz_question": {"question_text": "Discriminant?", "expected_answer": "D = b^2 - 4ac"},
+            "user_message": "D = b^2 + 4ac and explain why",
+            "conversation_history": [],
+            "hop_count": 0,
+            "loop_count": 0,
+            "maximum_loop_count": 3,
+            "llm_call_count": 0,
+            "max_llm_budget": 2,
+            "llm_usage_events": [],
+            "is_terminal": False,
+            "agent_execution_history": [],
+        }
+    )
+    active_after = res_fresh["knowledge_profile"]["active_topic"]
+    assert active_after["evaluated_questions"] == 1
+    assert active_after["status"] == "insufficient_evidence"
+    assert active_after["needs_revision"] is True
+    assert res_fresh["performance_analysis"]["knowledge_status"] == "insufficient_evidence"
+    assert res_fresh["knowledge_profile"]["totals"]["total_evaluated_questions"] == 1
+    teacher_prompt = mock_llm.generate.call_args.kwargs["prompt"]
+    assert "status=insufficient_evidence" in teacher_prompt
+    assert "status=not_started" not in teacher_prompt
+
+    # Case 2: Strong topic fails in-turn -> immediately clears is_strong and sets needs_revision
+    mock_llm.generate = AsyncMock(
+        return_value=LLMResponse(
+            content="Incorrect",
+            model="gemini-3.5-flash",
+            usage=TokenUsage(prompt_tokens=60, candidate_tokens=30, total_tokens=90),
+            latency_ms=15.0,
+            parsed_json=EvaluationResultSchema(
+                is_correct=False,
+                score=0.0,
+                misconception="Inverted discriminant sign",
+                feedback="Check the minus sign before 4ac carefully: Step 1 write ax^2+bx+c=0.\nStep 2 use D = b^2 - 4ac.",
+                step_by_step_solution="Step 1: Recall ax^2+bx+c=0.\nStep 2: Substitute into D = b^2 - 4ac cleanly.",
+            ),
+        )
+    )
+    res_drop = await graph.ainvoke(
+        {
+            "student_id": "std_c1_drop_turn",
+            "student_context": {"nickname": "TurnDrop", "education_level": "school", "grade_or_year": 10, "preferred_language": "en-IN"},
+            "active_topic_id": "top_math_10_quad",
+            "active_topic_name": "Quadratic Equations",
+            "verified_formulas_json": json.dumps(["D = b^2 - 4ac"]),
+            "quiz_question": {"question_text": "Discriminant?", "expected_answer": "D = b^2 - 4ac"},
+            "user_message": "D = b^2 + 4ac",
+            "conversation_history": [],
+            "hop_count": 0,
+            "loop_count": 0,
+            "maximum_loop_count": 3,
+            "llm_call_count": 0,
+            "max_llm_budget": 2,
+            "llm_usage_events": [],
+            "is_terminal": False,
+            "agent_execution_history": [],
+        }
+    )
+    drop_active = res_drop["knowledge_profile"]["active_topic"]
+    assert drop_active["evaluated_questions"] == 4
+    assert drop_active["is_strong"] is False
+    assert drop_active["needs_revision"] is True
+    assert res_drop["knowledge_profile"]["strong_topics"] == []

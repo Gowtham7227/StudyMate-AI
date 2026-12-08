@@ -6,6 +6,7 @@ from backend.app.agents.state import (
     should_invoke_teacher_remediation,
 )
 from backend.app.services.knowledge_profile_service import (
+    apply_in_turn_evaluation_to_profile,
     compute_evidence_confidence,
     compute_score_trend,
 )
@@ -75,6 +76,19 @@ class PerformanceAnalyst:
 
         # Integrate compact KnowledgeProfile insights without inventing historical metrics
         kp = state.get("knowledge_profile") if isinstance(state.get("knowledge_profile"), dict) else None
+        if "score" in eval_result and state.get("active_topic_id"):
+            kp = apply_in_turn_evaluation_to_profile(
+                kp,
+                student_id=state.get("student_id"),
+                topic_id=state.get("active_topic_id"),
+                topic_title=state.get("active_topic_name"),
+                score=score,
+                is_correct=is_correct,
+                misconception=eval_result.get("misconception"),
+            )
+            if kp is not None:
+                state["knowledge_profile"] = kp
+
         active_tp = kp.get("active_topic") if isinstance(kp, dict) and isinstance(kp.get("active_topic"), dict) else None
         if active_tp is not None:
             knowledge_status = active_tp.get("status", "not_started")

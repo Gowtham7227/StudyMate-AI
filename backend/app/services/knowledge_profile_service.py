@@ -730,3 +730,236 @@ class KnowledgeProfileService:
                 "total_evaluated_questions": sum(tp["evaluated_questions"] for tp in started_profiles),
             },
         }
+
+
+def apply_in_turn_evaluation_to_profile(
+    knowledge_profile: Optional[Dict[str, Any]],
+    *,
+    student_id: Optional[str],
+    topic_id: Optional[str],
+    topic_title: Optional[str],
+    score: float,
+    is_correct: bool,
+    misconception: Optional[str] = None,
+    now: Optional[datetime] = None,
+) -> Optional[Dict[str, Any]]:
+    """
+    Synchronize a copy-on-write `knowledge_profile` immediately after `EvaluationAgent`
+    grades a turn inside `PerformanceAnalyst`, preventing stale pre-turn topic signals
+    during downstream `TeachingAgent` / `QuizAgent` execution in the same turn.
+    """
+    if not topic_id:
+        return dict(knowledge_profile) if isinstance(knowledge_profile, dict) else None
+
+    base: Dict[str, Any] = (
+        dict(knowledge_profile)
+        if isinstance(knowledge_profile, dict)
+        else {
+            "student_id": student_id,
+            "active_topic": None,
+            "strong_topics": [],
+            "weak_topics": [],
+            "revision_due_topics": [],
+            "insufficient_evidence_topics": [],
+            "improving_topics": [],
+            "declining_topics": [],
+            "repeated_misconceptions": [],
+            "totals": {
+                "topics_started": 0,
+                "topics_strong": 0,
+                "topics_weak": 0,
+                "topics_revision_needed": 0,
+                "topics_insufficient_evidence": 0,
+                "total_attempted_questions": 0,
+                "total_evaluated_questions": 0,
+            },
+        }
+    )
+
+    prev_active = base.get("active_topic")
+    if isinstance(prev_active, dict) and prev_active.get("status") == "unknown_topic":
+        return base
+
+    ref_now = now or datetime.now(timezone.utc)
+    turn_score = max(0.0, min(1.0, float(score)))
+    prev_tp = dict(prev_active) if isinstance(prev_active, dict) and prev_active.get("topic_id") == topic_id else {}
+    prev_status = prev_tp.get("status", "not_started")
+    prev_eval = int(prev_tp.get("evaluated_questions") or 0)
+    prev_att = int(prev_tp.get("attempted_questions") or 0)
+    prev_correct = int(prev_tp.get("correct_answers") or 0)
+    prev_miscs = list(prev_tp.get("active_misconceptions") or [])
+
+    if misconception and isinstance(misconception, str) and misconception.strip():
+        clean_m = misconception.strip()
+        matched_idx = next(
+            (i for i, m in enumerate(prev_miscs) if str(m.get("title", "")).lower() == clean_m[:200].lower()),
+            None,
+        )
+        if matched_idx is not None:
+            updated_m = dict(prev_miscs[matched_idx])
+            updated_m["occurrence_count"] = int(updated_m.get("occurrence_count") or 1) + 1
+            updated_m["status"] = "active"
+            prev_miscs[matched_idx] = updated_m
+        else:
+            prev_miscs.append(
+                {
+                    "concept_key": clean_m[:60].lower().replace(" ", "_"),
+                    "title": clean_m[:200],
+                    "category": "conceptual_confusion",
+                    "occurrence_count": 1,
+                    "status": "active",
+                }
+            )
+
+    if prev_eval == 0 or prev_tp.get("calibrated_mastery") is None:
+        updated_tp = compute_topic_mastery_metrics(
+            topic_id=topic_id,
+            topic_title=prev_tp.get("topic_title") or topic_title,
+            topic_title_telugu=prev_tp.get("topic_title_telugu"),
+            subject_id=prev_tp.get("subject_id"),
+            subject_name=prev_tp.get("subject_name"),
+            attempted_questions=prev_att + 1,
+            evaluations=[{"is_correct": bool(is_correct), "score": turn_score, "evaluated_at": ref_now}],
+            misconceptions=prev_miscs,
+            now=ref_now,
+        )
+    else:
+        new_eval = prev_eval + 1
+        new_att = max(prev_att + 1, new_eval)
+        new_correct = prev_correct + (1 if is_correct else 0)
+        new_incorrect = new_eval - new_correct
+        accuracy = new_correct / float(new_eval)
+        prev_mean = float(prev_tp.get("average_score") if prev_tp.get("average_score") is not None else prev_tp.get("calibrated_mastery") or 0.5)
+        mean_score = (prev_mean * prev_eval + turn_score) / float(new_eval)
+        prev_recent = float(prev_tp.get("recent_average_score") if prev_tp.get("recent_average_score") is not None else prev_mean)
+        recent_avg = 0.6 * turn_score + 0.4 * prev_recent
+
+        cumulative_signal = 0.5 * accuracy + 0.5 * mean_score
+        blended = 0.55 * recent_avg + 0.45 * cumulative_signal
+
+        raw_penalty = sum(
+            MISCONCEPTION_BASE_PENALTY + max(0, int(m.get("occurrence_count") or 1) - 1) * MISCONCEPTION_REPEAT_PENALTY
+            for m in prev_miscs
+        )
+        misc_penalty = round(min(MAX_MISCONCEPTION_PENALTY, raw_penalty), 3)
+        adjusted = max(0.0, min(1.0, blended - misc_penalty))
+        if new_eval in INSUFFICIENT_SCORE_CAPS:
+            adjusted = min(adjusted, INSUFFICIENT_SCORE_CAPS[new_eval])
+        calibrated = round(adjusted, 2)
+        ev_level, conf = compute_evidence_confidence(new_eval)
+
+        repeated_miscs = [dict(m) for m in prev_miscs if int(m.get("occurrence_count") or 1) >= 2]
+        has_active_misc = len(prev_miscs) > 0
+        has_rep_misc = len(repeated_miscs) > 0
+
+        prev_trend = prev_tp.get("trend", "insufficient_data")
+        prev_cal = float(prev_tp.get("calibrated_mastery") or mean_score)
+        delta_vs_prev = round(turn_score - prev_cal, 3)
+        if new_eval >= 2 and delta_vs_prev >= TREND_DELTA_THRESHOLD:
+            trend_val: str = "improving"
+            trend_delta: Optional[float] = delta_vs_prev
+        elif new_eval >= 2 and delta_vs_prev <= -TREND_DELTA_THRESHOLD:
+            trend_val = "declining"
+            trend_delta = delta_vs_prev
+        else:
+            trend_val = prev_trend if new_eval >= 2 else "insufficient_data"
+            trend_delta = prev_tp.get("trend_delta")
+
+        needs_revision = bool(
+            has_active_misc
+            or not is_correct
+            or calibrated < WEAK_MASTERY_THRESHOLD
+            or recent_avg < WEAK_MASTERY_THRESHOLD
+            or (trend_val == "declining" and recent_avg < DECLINE_REVISION_RECENT_THRESHOLD)
+        )
+        is_insufficient = new_eval < MIN_EVIDENCE_ATTEMPTS
+        if is_insufficient:
+            t_status = "insufficient_evidence"
+            is_strong = False
+            is_weak = calibrated < WEAK_MASTERY_THRESHOLD and new_eval >= 2
+        elif calibrated >= STRONG_MASTERY_THRESHOLD and not has_active_misc and trend_val != "declining":
+            t_status = "strong"
+            is_strong = True
+            is_weak = False
+        elif calibrated < WEAK_MASTERY_THRESHOLD or (has_rep_misc and calibrated < 0.75):
+            t_status = "weak"
+            is_strong = False
+            is_weak = True
+        else:
+            t_status = "developing"
+            is_strong = False
+            is_weak = False
+
+        updated_tp = {
+            **prev_tp,
+            "topic_id": topic_id,
+            "topic_title": prev_tp.get("topic_title") or topic_title,
+            "attempted_questions": new_att,
+            "evaluated_questions": new_eval,
+            "correct_answers": new_correct,
+            "incorrect_answers": new_incorrect,
+            "accuracy": round(accuracy, 3),
+            "average_score": round(mean_score, 3),
+            "recent_average_score": round(recent_avg, 3),
+            "calibrated_mastery": calibrated,
+            "mastery_percentage": round(calibrated * 100.0, 1),
+            "evidence_level": ev_level,
+            "confidence_score": conf,
+            "trend": trend_val,
+            "trend_delta": trend_delta,
+            "status": t_status,
+            "is_strong": is_strong,
+            "is_weak": is_weak,
+            "needs_revision": needs_revision,
+            "has_insufficient_evidence": is_insufficient,
+            "active_misconception_count": len(prev_miscs),
+            "repeated_misconception_count": len(repeated_miscs),
+            "repeated_misconceptions": repeated_miscs,
+            "active_misconceptions": prev_miscs,
+            "last_practiced_at": _to_iso(ref_now),
+        }
+
+    compact = {
+        "topic_id": updated_tp["topic_id"],
+        "topic_title": updated_tp.get("topic_title"),
+        "calibrated_mastery": updated_tp.get("calibrated_mastery"),
+        "accuracy": updated_tp.get("accuracy"),
+        "evaluated_questions": updated_tp.get("evaluated_questions"),
+        "evidence_level": updated_tp.get("evidence_level"),
+        "status": updated_tp.get("status"),
+        "trend": updated_tp.get("trend"),
+        "needs_revision": updated_tp.get("needs_revision"),
+        "repeated_misconception_count": updated_tp.get("repeated_misconception_count", 0),
+    }
+
+    def _upsert_bucket(bucket_key: str, include: bool) -> List[Dict[str, Any]]:
+        filtered = [dict(x) for x in (base.get(bucket_key) or []) if x.get("topic_id") != topic_id]
+        if include:
+            filtered.insert(0, dict(compact))
+        return filtered[:5]
+
+    base["active_topic"] = updated_tp
+    base["strong_topics"] = _upsert_bucket("strong_topics", bool(updated_tp.get("is_strong")))
+    base["weak_topics"] = _upsert_bucket("weak_topics", bool(updated_tp.get("is_weak")))
+    base["revision_due_topics"] = _upsert_bucket("revision_due_topics", bool(updated_tp.get("needs_revision")))
+    base["insufficient_evidence_topics"] = _upsert_bucket(
+        "insufficient_evidence_topics", bool(updated_tp.get("has_insufficient_evidence"))
+    )
+    base["improving_topics"] = _upsert_bucket("improving_topics", updated_tp.get("trend") == "improving")
+    base["declining_topics"] = _upsert_bucket("declining_topics", updated_tp.get("trend") == "declining")
+
+    totals = dict(base.get("totals") or {})
+    if prev_status == "not_started" or not prev_tp:
+        totals["topics_started"] = int(totals.get("topics_started") or 0) + 1
+    for count_key, bool_key in (
+        ("topics_strong", "is_strong"),
+        ("topics_weak", "is_weak"),
+        ("topics_revision_needed", "needs_revision"),
+        ("topics_insufficient_evidence", "has_insufficient_evidence"),
+    ):
+        delta_c = int(bool(updated_tp.get(bool_key))) - int(bool(prev_tp.get(bool_key)))
+        totals[count_key] = max(0, int(totals.get(count_key) or 0) + delta_c)
+    totals["total_attempted_questions"] = int(totals.get("total_attempted_questions") or 0) + 1
+    totals["total_evaluated_questions"] = int(totals.get("total_evaluated_questions") or 0) + 1
+    base["totals"] = totals
+    return base
