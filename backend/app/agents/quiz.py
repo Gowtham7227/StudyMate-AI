@@ -40,8 +40,10 @@ class QuizAgent:
         state["hop_count"] = hops
         state["current_agent"] = "quiz_agent"
 
-        topic = state.get("active_topic_name", "General Science")
-        formulas = state.get("verified_formulas_json", "None")
+        raw_topic = state.get("active_topic_name")
+        topic: Optional[str] = raw_topic.strip() if isinstance(raw_topic, str) and raw_topic.strip() else None
+        topic_display = topic or "Requested Syllabus Topic"
+        formulas = state.get("verified_formulas_json") or "None"
 
         # Adapt difficulty based on performance analysis or mastery
         perf = state.get("performance_analysis") or {}
@@ -61,9 +63,9 @@ class QuizAgent:
         if call_count >= max_budget:
             # Deterministic budget-limit fallback question
             fallback_q = {
-                "question_text": f"What is the standard formula used in {topic}?",
+                "question_text": f"What is the standard formula used in {topic_display}?",
                 "expected_answer": formulas,
-                "speech_text": f"What is the standard formula used in {topic}?",
+                "speech_text": f"What is the standard formula used in {topic_display}?",
                 "hint": "Check your textbook summary section.",
                 "difficulty": target_diff,
             }
@@ -72,7 +74,7 @@ class QuizAgent:
             state["visual_content"] = state["final_response"]
             state["speech_text"] = fallback_q["speech_text"]
             state["structured_content"] = {
-                "title": topic,
+                "title": topic_display,
                 "blocks": [
                     ContentBlock(
                         type="knowledge_check",
@@ -96,7 +98,7 @@ class QuizAgent:
         stream = student_ctx.get("group_stream", "")
         lang = student_ctx.get("preferred_language", "te-IN")
 
-        objectives = state.get("learning_objectives_json", "None")
+        objectives = state.get("learning_objectives_json") or "None"
         active_miscs = state.get("active_misconceptions") or []
         misc_focus = ""
         if active_miscs:
@@ -105,7 +107,7 @@ class QuizAgent:
 
         prompt = (
             f"Generate one syllabus-grounded quiz question for a {tier} grade {grade} student ({stream}).\n"
-            f"Active Topic: {topic}.\n"
+            f"Active Topic: {topic_display}.\n"
             f"Verified Formulas: {formulas}.\n"
             f"Learning Objectives: {objectives}.\n"
             f"Target Difficulty: {target_diff}.\n"
@@ -150,7 +152,7 @@ class QuizAgent:
                 state["visual_content"] = state["final_response"]
                 state["speech_text"] = q_data["speech_text"]
                 state["structured_content"] = {
-                    "title": topic,
+                    "title": topic_display,
                     "blocks": [
                         ContentBlock(
                             type="knowledge_check",
@@ -164,13 +166,13 @@ class QuizAgent:
                     state=state,
                     agent_name="quiz_agent",
                     outcome="quiz_generated",
-                    handoff_reason=f"Generated {target_diff} question for {topic}",
+                    handoff_reason=f"Generated {target_diff} question for {topic_display}",
                 )
             else:
                 q_data = {
-                    "question_text": f"State the core mathematical relationship of {topic}.",
+                    "question_text": f"State the core mathematical relationship of {topic_display}.",
                     "expected_answer": formulas,
-                    "speech_text": f"State the core mathematical relationship of {topic}.",
+                    "speech_text": f"State the core mathematical relationship of {topic_display}.",
                     "hint": "Refer to the chapter summary.",
                     "difficulty": target_diff,
                 }
@@ -179,7 +181,7 @@ class QuizAgent:
                 state["visual_content"] = state["final_response"]
                 state["speech_text"] = q_data["speech_text"]
                 state["structured_content"] = {
-                    "title": topic,
+                    "title": topic_display,
                     "blocks": [
                         ContentBlock(
                             type="knowledge_check",
@@ -193,14 +195,14 @@ class QuizAgent:
                     state=state,
                     agent_name="quiz_agent",
                     outcome="deterministic_template",
-                    handoff_reason=f"No LLM service; returned default question for {topic}",
+                    handoff_reason=f"No LLM service; returned default question for {topic_display}",
                 )
         except Exception as e:
             state["error"] = f"QuizAgent error: {e}"
             q_fallback = {
-                "question_text": f"State the primary formula of {topic}.",
+                "question_text": f"State the primary formula of {topic_display}.",
                 "expected_answer": formulas,
-                "speech_text": f"State the primary formula of {topic}.",
+                "speech_text": f"State the primary formula of {topic_display}.",
                 "hint": "Recall the fundamental equation.",
                 "difficulty": "easy",
             }

@@ -11,6 +11,7 @@ from backend.app.agents.state import (
     record_agent_trace,
 )
 from backend.app.services.curriculum_resolver import CurriculumTopicResolver
+from backend.app.services.curriculum_service import CurriculumService
 
 # Out-of-scope keywords: higher education, professional coding, non-academic subjects
 OUT_OF_SCOPE_REGEX = re.compile(
@@ -38,7 +39,7 @@ STUDY_PLAN_REGEX = re.compile(
 STUDY_PLAN_TELUGU = ["షెడ్యూల్", "టైమ్‌టేబుల్", "టైంటేబుల్", "ప్లాన్"]
 
 QUIZ_REGEX = re.compile(
-    r"\b(quiz|test\s+me|ask\s+(?:me\s+)?a\s+question|practice\s+questions?|start\s+quiz)\b",
+    r"\b(quiz|test\s+me|(?:give|ask)\s+(?:me\s+)?(?:some\s+|a\s+|practice\s+)?questions?|practice\s+questions?|start\s+quiz)\b",
     re.IGNORECASE
 )
 QUIZ_TELUGU = ["క్విజ్", "నన్ను పరీక్షించండి", "ప్రశ్న అడగండి", "టెస్ట్ చేయండి"]
@@ -183,7 +184,7 @@ class MasterOrchestrator:
             )
             return state
 
-        # 3. Check for Student Learning Progress Inquiry
+        # 3. Deterministic Intent Classification
         if PROGRESS_REGEX.search(msg_lower) or any(t in msg_lower for t in PROGRESS_TELUGU):
             wf = WorkflowType.PROGRESS_CHECK.value
             state["workflow"] = wf
@@ -196,7 +197,6 @@ class MasterOrchestrator:
             )
             return state
 
-        # 4. Check for Student Mentorship Request (emotional support / study habits)
         if MENTOR_REGEX.search(msg_lower) or any(t in msg_lower for t in MENTOR_TELUGU):
             wf = WorkflowType.STUDENT_MENTORSHIP.value
             state["workflow"] = wf
@@ -209,7 +209,6 @@ class MasterOrchestrator:
             )
             return state
 
-        # 5. Check for Study Planning Request
         if STUDY_PLAN_REGEX.search(msg_lower) or any(t in msg_lower for t in STUDY_PLAN_TELUGU):
             if any(w in msg_lower for w in ["mentor", "guidance", "advice", "tips", "motivation", "habits", "సలహా", "సూచన", "గైడెన్స్"]):
                 wf = WorkflowType.STUDY_PLANNING_WITH_MENTOR.value
@@ -225,62 +224,64 @@ class MasterOrchestrator:
             )
             return state
 
-        # 6. Check for Weak-Concept Remediation Request (Workflow C)
-        # Initiated when student asks for remediation on weak concepts without an active quiz
+        # Topic-seeking educational workflows: classify intent first, then resolve
+        # curriculum topic BEFORE finalizing routing so quiz/remediation/teaching
+        # queries are grounded consistently.
         if (
             REMEDIATION_REGEX.search(msg_lower)
             or any(t in msg_lower for t in REMEDIATION_TELUGU)
             or (state.get("weak_concepts") and any(w in msg_lower for w in ["weak", "remediation", "improve", "fix"]))
         ):
             wf = WorkflowType.CONCEPT_REMEDIATION.value
-            state["workflow"] = wf
-            state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
-            record_agent_trace(
-                state=state,
-                agent_name="orchestrator",
-                outcome="routed_to_remediation",
-                handoff_reason="Student requested weak-concept remediation",
-            )
-            return state
-
-        # 7. Check for Quiz Request
-        if QUIZ_REGEX.search(msg_lower) or any(t in msg_lower for t in QUIZ_TELUGU):
+            route_outcome = "routed_to_remediation"
+            route_reason = "Student requested weak-concept remediation"
+        elif QUIZ_REGEX.search(msg_lower) or any(t in msg_lower for t in QUIZ_TELUGU):
             wf = WorkflowType.QUIZ_GENERATION.value
-            state["workflow"] = wf
-            state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
-            record_agent_trace(
-                state=state,
-                agent_name="orchestrator",
-                outcome="routed_to_quiz",
-                handoff_reason="Student requested quiz generation",
-            )
-            return state
-
-        # 8. Educational Concept Query: Ground with Curriculum Intelligence Engine
-        if any(w in msg_lower for w in ["plan and teach", "step by step plan", "start from basics"]):
+            route_outcome = "routed_to_quiz"
+            route_reason = "Student requested quiz generation"
+        elif any(w in msg_lower for w in ["plan and teach", "step by step plan", "start from basics"]):
             wf = WorkflowType.COLLABORATIVE_LEARNING.value
+            route_outcome = "routed_to_teaching"
+            route_reason = f"Learning query routed to {wf}"
         else:
             wf = WorkflowType.DIRECT_TEACHING.value
+            route_outcome = "routed_to_teaching"
+            route_reason = f"Learning query routed to {wf}"
 
+        # 4. Ground Topic-Seeking Queries with Curriculum Intelligence Engine
         if self.db_session and msg:
             try:
                 res = await CurriculumTopicResolver.resolve_topic(
                     session=self.db_session,
                     query=msg,
+                    student_id=state.get("student_id"),
                     student_context=state.get("student_context"),
                 )
                 if res.status == "resolved":
+                    prev_topic_id = state.get("active_topic_id")
                     state["active_topic_id"] = res.topic_id
                     state["active_topic_name"] = res.topic_title
                     state["curriculum_topic_id"] = res.topic_id
                     state["curriculum_topic_title"] = res.topic_title
                     state["curriculum_resolution_status"] = "resolved"
 
-                    # If student explicitly asks for a structured plan before learning
-                    if any(w in msg_lower for w in ["plan and teach", "step by step plan", "start from basics"]):
-                        wf = WorkflowType.COLLABORATIVE_LEARNING.value
-                    else:
-                        wf = WorkflowType.DIRECT_TEACHING.value
+                    needs_hydration = (
+                        prev_topic_id != res.topic_id
+                        or not state.get("verified_formulas_json")
+                        or not state.get("learning_objectives_json")
+                    )
+                    if needs_hydration and res.topic_id:
+                        topic_obj = await CurriculumService.get_topic_by_id(self.db_session, res.topic_id)
+                        if topic_obj is not None:
+                            state["verified_formulas_json"] = topic_obj.verified_formulas_json
+                            state["learning_objectives_json"] = topic_obj.learning_objectives_json
+                            state["curriculum_context"] = {
+                                "source_board": topic_obj.source.board_or_state if topic_obj.source else None,
+                                "textbook_edition": topic_obj.source.textbook_edition if topic_obj.source else None,
+                            }
+                        elif prev_topic_id != res.topic_id:
+                            state["verified_formulas_json"] = None
+                            state["learning_objectives_json"] = None
 
                 elif res.status == "ambiguous":
                     state["curriculum_resolution_status"] = "ambiguous"
@@ -315,7 +316,13 @@ class MasterOrchestrator:
 
                 elif res.status == "not_found":
                     state["curriculum_resolution_status"] = "not_found"
-                    # Allow DIRECT_TEACHING to handle educational queries even if unindexed in curriculum seeds
+                    # Preserve valid pre-selected active_topic_id when the user didn't
+                    # switch to another resolved/out-of-scope topic; otherwise never
+                    # invent ungrounded curriculum fields.
+                    if not state.get("active_topic_id"):
+                        state["active_topic_name"] = None
+                        state["verified_formulas_json"] = None
+                        state["learning_objectives_json"] = None
 
             except Exception as e:
                 import logging
@@ -326,7 +333,7 @@ class MasterOrchestrator:
         record_agent_trace(
             state=state,
             agent_name="orchestrator",
-            outcome="routed_to_teaching",
-            handoff_reason=f"Learning query routed to {wf}",
+            outcome=route_outcome,
+            handoff_reason=route_reason,
         )
         return state

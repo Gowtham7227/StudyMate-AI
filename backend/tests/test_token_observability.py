@@ -183,8 +183,11 @@ async def test_all_five_llm_agents_capture_usage_and_deterministic_agents_zero()
                 parsed_json=EvaluationResultSchema(is_correct=True, score=1.0, feedback="Correct!"),
             ),
             {
-                "quiz_question": {"question_text": "Formula?", "expected_answer": "F=ma"},
-                "student_answer": "F=ma",
+                "quiz_question": {
+                    "question_text": "State Newton's second law of motion in words.",
+                    "expected_answer": "Force equals mass times acceleration",
+                },
+                "student_answer": "Force equals mass multiplied by acceleration",
             },
         ),
         (

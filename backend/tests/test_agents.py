@@ -254,7 +254,7 @@ async def test_evaluation_correct_answer_no_remediation():
 
     graph = create_agent_graph(llm_service=mock_llm)
     state = create_base_state(
-        user_message="m = -v/u",
+        user_message="Magnification equals negative v divided by u",
         quiz_question={
             "question_text": "What is the formula for magnification of a spherical mirror?",
             "expected_answer": "m = -v/u",

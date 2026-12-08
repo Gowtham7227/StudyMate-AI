@@ -54,7 +54,7 @@ CONVERSATIONAL_FILLERS_TE = [
 ]
 
 CONVERSATIONAL_FILLERS_EN = [
-    r"\b(can\s+you\s+)?(please\s+)?(explain|teach\s+me|tell\s+me|what\s+is|what\s+are|how\s+to\s+solve|give\s+notes\s+on|i\s+want\s+to\s+learn|i\s+want\s+to\s+study|help\s+me\s+with|test\s+me\s+on|quiz\s+on|define|discuss)(\s+(about|regarding))?\b",
+    r"\b(can\s+you\s+)?(please\s+)?(explain|teach\s+me|tell\s+me|what\s+is|what\s+are|how\s+to\s+solve|give\s+notes\s+on|give\s+(?:me\s+)?(?:some\s+|a\s+|practice\s+)?questions?|ask\s+(?:me\s+)?(?:some\s+|a\s+|practice\s+)?questions?|i\s+want\s+to\s+learn|i\s+want\s+to\s+study|help\s+me\s+(?:with|revise|review)|revise|test\s+me\s+on|quiz\s+me|quiz|define|discuss)(\s+(about|regarding|on))?\b",
     r"\b(about|regarding)\b",
     r"\b(in\s+detail|clearly|step\s+by\s+step|for\s+exams?|syllabus|chapter|lesson|topic)\b",
 ]

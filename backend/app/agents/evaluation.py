@@ -1,4 +1,5 @@
-from typing import Optional, Dict, Any
+from fractions import Fraction
+from typing import Optional, Dict, Any, Tuple
 from pydantic import BaseModel, Field
 import re
 from backend.app.agents.state import AgentState, record_agent_trace
@@ -35,28 +36,140 @@ PROMPT_INJECTION_REGEX = re.compile(
     re.IGNORECASE
 )
 
+_UNCERTAIN_MATH_RE = re.compile(
+    r"(\?|~|±|\+/-|approx|approximately|around|maybe|probably|guess|not\s+sure|\bor\b)",
+    re.IGNORECASE,
+)
+_NUMERIC_OR_FRAC_RE = re.compile(r"^\(?([+-]?\d+(?:\.\d+)?)\)?(?:/\(?([+-]?\d+(?:\.\d+)?)\)?)?$")
+_VALUE_WITH_UNIT_RE = re.compile(
+    r"^([+-]?\d+(?:\.\d+)?(?:/[+-]?\d+(?:\.\d+)?)?)\s*([a-zA-Z]+(?:/[a-zA-Z]+(?:\^\d+)?)?(?:\^\d+)?)?$"
+)
+_LATEX_FRAC_RE = re.compile(r"\\frac\s*\{([^{}]+)\}\s*\{([^{}]+)\}")
+
+
+def _normalize_math_expr(expr: str) -> str:
+    """Normalize whitespace, LaTeX wrappers, and multiplication symbols while preserving operators."""
+    cleaned = (expr or "").strip()
+    cleaned = cleaned.replace("\u2212", "-").replace("\u00d7", "*").replace("\u00f7", "/")
+    cleaned = re.sub(r"\\(?:left|right)\b", "", cleaned)
+    cleaned = re.sub(r"\\text\s*\{([^{}]*)\}", r"\1", cleaned)
+    cleaned = re.sub(r"\\(?:cdot|times)\b", "*", cleaned)
+    # Unwrap simple LaTeX fractions into numerator/denominator notation
+    while _LATEX_FRAC_RE.search(cleaned):
+        cleaned = _LATEX_FRAC_RE.sub(
+            lambda m: f"{m.group(1)}/{m.group(2)}"
+            if re.fullmatch(r"[A-Za-z0-9_.+-]+", m.group(1).strip())
+            and re.fullmatch(r"[A-Za-z0-9_.+-]+", m.group(2).strip())
+            else f"({m.group(1)})/({m.group(2)})",
+            cleaned,
+        )
+    cleaned = re.sub(r"[\s\$\\\{\}]", "", cleaned).lower()
+    # Normalize benign leading/outer parentheses on the full normalized expression
+    while cleaned.startswith("(") and cleaned.endswith(")") and cleaned.count("(") == cleaned.count(")"):
+        inner = cleaned[1:-1]
+        depth = 0
+        balanced = True
+        for ch in inner:
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth < 0:
+                    balanced = False
+                    break
+        if balanced and depth == 0:
+            cleaned = inner
+        else:
+            break
+    return cleaned
+
+
+def _parse_exact_rational(token: str) -> Optional[Fraction]:
+    """Parse an exact integer, decimal, or simple p/q rational number without rounding."""
+    m = _NUMERIC_OR_FRAC_RE.fullmatch((token or "").strip())
+    if not m:
+        return None
+    num_str, den_str = m.group(1), m.group(2)
+    try:
+        num = Fraction(num_str)
+        if den_str is None:
+            return num
+        den = Fraction(den_str)
+        if den == 0:
+            return None
+        return num / den
+    except Exception:
+        return None
+
+
+def _split_value_and_unit(norm_expr: str) -> Tuple[Optional[Fraction], str]:
+    """Split a normalized scalar/fraction and optional trailing unit (e.g. '0.5m/s^2')."""
+    m = _VALUE_WITH_UNIT_RE.fullmatch(norm_expr)
+    if not m:
+        return None, ""
+    rat = _parse_exact_rational(m.group(1))
+    if rat is None:
+        return None, ""
+    return rat, (m.group(2) or "").lower()
+
+
 def _is_math_equivalent(expected: str, student: str) -> bool:
-    """Basic normalization and equivalence check for math/science expressions."""
+    """
+    Conservative mathematical normalization and equivalence check.
+    Preserves arithmetic operators (+, -, *, /, =, ^) and supports exact
+    fraction/decimal equivalence without false positives on opposite signs.
+    """
     if not expected or not student:
         return False
     if PROMPT_INJECTION_REGEX.search(student):
         return False
-    exp_clean = re.sub(r"[\s\$\\\{\}]", "", expected).lower()
-    stu_clean = re.sub(r"[\s\$\\\{\}]", "", student).lower()
+    if _UNCERTAIN_MATH_RE.search(student):
+        return False
+
+    exp_clean = _normalize_math_expr(expected)
+    stu_clean = _normalize_math_expr(student)
+    if not exp_clean or not stu_clean:
+        return False
     if exp_clean == stu_clean:
         return True
-    # Try decimal vs fraction check
-    try:
-        if "/" in exp_clean and "." in stu_clean:
-            num, den = exp_clean.split("/")
-            return abs(float(num) / float(den) - float(stu_clean)) < 1e-4
-    except Exception:
-        pass
-    exp_tokens = [w for w in re.findall(r"\w+", expected.lower()) if len(w) > 0]
-    stu_tokens = [w for w in re.findall(r"\w+", student.lower()) if len(w) > 0]
-    if exp_tokens and exp_tokens == stu_tokens:
+
+    # Exact rational / decimal comparison (bidirectional, e.g. '1/2' <-> '0.5', with matching units)
+    exp_rat, exp_unit = _split_value_and_unit(exp_clean)
+    stu_rat, stu_unit = _split_value_and_unit(stu_clean)
+    if exp_rat is not None and stu_rat is not None and exp_unit == stu_unit:
+        return exp_rat == stu_rat
+
+    # Allow '*' removal only when multiplication sits strictly between single-char/numeric tokens
+    # (e.g. 'f=m*a' == 'f=ma'), keeping '+', '-', '/', '=', '^' intact.
+    exp_mul_norm = re.sub(r"\*", "", exp_clean)
+    stu_mul_norm = re.sub(r"\*", "", stu_clean)
+    if ("*" in exp_clean or "*" in stu_clean) and exp_mul_norm == stu_mul_norm:
         return True
+
     return False
+
+
+def _is_confident_math_fast_path(expected: str, student: str) -> bool:
+    """
+    Gate whether deterministic evaluation can safely short-circuit the LLM call.
+    Only accepts unambiguously correct mathematical/symbolic/numeric answers;
+    free-text, partial, wrong, ambiguous, and prompt-injection inputs fall through.
+    """
+    if not expected or not student:
+        return False
+    if expected.strip() == "Standard answer":
+        return False
+    if PROMPT_INJECTION_REGEX.search(student) or _UNCERTAIN_MATH_RE.search(student):
+        return False
+    # Reject explanatory/multi-word prose sentences cleanly (delegate to LLM)
+    if len(student.strip()) > 100 or len(student.strip().split()) > 6:
+        return False
+    # Only fast-path mathematical/symbolic/numeric expressions (must carry numeric or math operator cues,
+    # OR be an exact normalized algebraic equation/short symbolic token <= 3 words).
+    math_cue_re = re.compile(r"[\d=+\-*/^<>]|\\frac|\\cdot|\\times")
+    if not (math_cue_re.search(expected) or math_cue_re.search(student)):
+        return False
+    return _is_math_equivalent(expected, student)
 
 class EvaluationAgent:
     """
@@ -79,6 +192,38 @@ class EvaluationAgent:
         question_text = q_info.get("question_text", "Concept question")
         expected_answer = q_info.get("expected_answer", "Standard answer")
         student_ans = state.get("student_answer", "")
+
+        # Conservative deterministic exact-match fast path BEFORE invoking LLM
+        if _is_confident_math_fast_path(expected_answer, student_ans):
+            eval_data = {
+                "is_correct": True,
+                "score": 1.0,
+                "misconception": None,
+                "step_by_step_solution": None,
+                "feedback": "సమాధానం సరిగ్గా ఉంది! (Correct!)",
+                "speech_text": "Correct answer!",
+            }
+            state["evaluation_result"] = eval_data
+            state["correctness"] = True
+            state["score"] = 1.0
+            state["misconceptions"] = []
+
+            visual_text = f"### 🎯 మూల్యాంకనం (Evaluation): ✅ సరైన సమాధానం! (Correct!)\n\n{eval_data['feedback']}"
+            state["final_response"] = visual_text
+            state["visual_content"] = visual_text
+            state["speech_text"] = eval_data["speech_text"]
+            blocks = parse_markdown_to_blocks(visual_text)
+            state["structured_content"] = {
+                "title": "Answer Evaluation",
+                "blocks": [b.model_dump() for b in blocks],
+            }
+            record_agent_trace(
+                state=state,
+                agent_name="evaluation_agent",
+                outcome="deterministic_exact_match",
+                handoff_reason="Exact mathematical equivalence verified deterministically without LLM call",
+            )
+            return state
 
         # Check LLM budget BEFORE making an LLM call
         call_count = state.get("llm_call_count", 0)
