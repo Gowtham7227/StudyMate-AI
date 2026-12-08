@@ -8,13 +8,19 @@ from typing import Any, Dict, Optional
 
 from langchain_core.runnables import RunnableConfig
 
-from backend.app.agents.state import AgentState, record_agent_trace
+from backend.app.agents.state import (
+    AgentState,
+    record_agent_trace,
+    resolve_student_tier_profile,
+)
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
 from backend.app.services.llm_service import (
     LLMException,
     LLMStreamCompleted,
     LLMStreamError,
     LLMTokenDelta,
+    invoke_llm_generate,
+    resolve_task_model_preference,
     supports_llm_streaming,
 )
 from backend.app.services.speech_cleaner import clean_text_for_speech
@@ -28,8 +34,7 @@ from backend.app.services.token_observability import record_agent_llm_usage
 
 logger = logging.getLogger("uvicorn.error")
 
-TEACHER_SYSTEM_INSTRUCTION = """
-You are an expert, encouraging AI Teacher for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
+_TEACHER_UNIVERSAL_PREFIX = """You are an expert, encouraging AI Teacher for curriculum-grounded students.
 
 Pedagogical Architecture & Guidelines:
 1. Structured Teaching Methodology:
@@ -50,18 +55,65 @@ Pedagogical Architecture & Guidelines:
    - ALWAYS preserve exact LaTeX formatting ($$F = m \\cdot a$$, $$E = mc^2$$, $$\\text{H}_2 + \\text{O}_2 \\rightarrow \\text{H}_2\\text{O}$$).
    - Use proper LaTeX syntax: fractions ($$\\frac{a}{b}$$), square roots ($$\\sqrt{x}$$), superscripts ($$x^2$$), subscripts ($$x_1$$), Greek symbols ($$\\alpha, \\theta, \\lambda, \\pi$$), reaction arrows ($$\\rightarrow$$).
    - For multi-step math/physics problems, show each calculation step on a new line and explain why each step is taken.
+"""
 
-3. Student-Level Adaptation:
-   - School Classes 1-5: Simple, encouraging words, tangible real-life analogies, foundational arithmetic.
-   - School Classes 6-10: State Board & CBSE syllabus rigor, formal definitions, unit analysis, balanced equations.
-   - Intermediate 1st & 2nd Year MPC: Advanced physics, vectors, calculus, rigorous derivations, coordinate geometry.
-   - Intermediate 1st & 2nd Year BiPC: Biological systems, scientific nomenclature, biochemical pathways, reaction mechanisms.
+_TEACHER_TIER_ADAPTATION: Dict[str, str] = {
+    "school_primary": (
+        "   - School Classes 1-5: Use simple, encouraging words, tangible everyday analogies, "
+        "visual counting/shapes, and foundational arithmetic."
+    ),
+    "school_secondary": (
+        "   - School Classes 6-10: Match State Board & CBSE syllabus rigor with formal definitions, "
+        "SI unit analysis, balanced chemical equations, and structured worked derivations."
+    ),
+    "school_unspecified_grade": (
+        "   - Foundational Level (Grade Unspecified): Provide age-appropriate clarity, clear definitions, "
+        "everyday analogies, and step-by-step reasoning without assuming a specific class number."
+    ),
+    "intermediate_mpc": (
+        "   - Intermediate MPC: Emphasize rigorous derivations, calculus, vectors, coordinate geometry, "
+        "advanced physics laws, and analytical physical/organic chemistry problem solving."
+    ),
+    "intermediate_bipc": (
+        "   - Intermediate BiPC: Emphasize biological systems, exact scientific nomenclature, biochemical pathways, "
+        "reaction mechanisms, and clear physics/chemistry quantitative foundations."
+    ),
+    "intermediate_unspecified_stream": (
+        "   - Higher-Secondary Level (Stream Unspecified): Maintain rigorous conceptual depth, formal definitions, "
+        "derivations, and standard notation without assuming a specific specialization stream."
+    ),
+    "general_fallback": (
+        "   - General Syllabus Fallback (Tier Unspecified): Deliver clear, age-appropriate explanations anchored in "
+        "fundamental concepts, worked steps, and standard notation without assuming grade or specialization."
+    ),
+}
 
+_TEACHER_UNIVERSAL_SUFFIX = """
 4. Bilingual Adaptation (Telugu / English / Tanglish):
    - Support natural bilingual code-switching.
-   - Introduce technical terms in English and explain the intuition in Telugu/Tanglish.
-   - Keep terminology consistent with state and national textbooks.
-"""
+   - Introduce technical terms in English and explain the intuition in Telugu/Tanglish when requested or preferred.
+   - Keep terminology consistent with approved state and national textbooks.
+
+5. Scope & Grounding Integrity:
+   - Strictly ground explanations in verified syllabus formulas and learning objectives; never teach college, undergraduate, or professional engineering topics."""
+
+
+def build_teacher_system_instruction(
+    student_context: Optional[Dict[str, Any]] = None,
+    state: Optional[AgentState] = None,
+) -> str:
+    """Build dynamic tier-specific system instructions preserving universal teaching & safety rules."""
+    profile = resolve_student_tier_profile(student_context, state)
+    tier_rule = _TEACHER_TIER_ADAPTATION[profile["tier_key"]]
+    return (
+        f"{_TEACHER_UNIVERSAL_PREFIX}\n"
+        f"3. Student-Level Adaptation:\n"
+        f"{tier_rule}\n"
+        f"{_TEACHER_UNIVERSAL_SUFFIX}"
+    )
+
+
+TEACHER_SYSTEM_INSTRUCTION = build_teacher_system_instruction(None)
 
 class TeachingAgent:
     """
@@ -83,6 +135,7 @@ class TeachingAgent:
         eval_fb: str,
         eval_speech: str,
         stream_sink: Any,
+        system_instruction: str = TEACHER_SYSTEM_INSTRUCTION,
     ) -> str:
         """
         Consume LLM token stream incrementally, forward raw deltas and completed
@@ -114,7 +167,7 @@ class TeachingAgent:
 
         raw_stream = self.llm_service.stream_generate(
             prompt=prompt,
-            system_instruction=TEACHER_SYSTEM_INSTRUCTION,
+            system_instruction=system_instruction,
             temperature=0.4,
             timeout=teacher_timeout,
         )
@@ -234,14 +287,16 @@ class TeachingAgent:
         state["current_agent"] = "teaching_agent"
 
         student_ctx = state.get("student_context") or {}
-        tier = student_ctx.get("education_level", "school")
-        grade = student_ctx.get("grade_or_year", 10)
-        stream = student_ctx.get("group_stream", "")
-        lang = student_ctx.get("preferred_language", "te-IN")
+        tier_profile = resolve_student_tier_profile(student_ctx, state)
+        student_label = tier_profile["label"]
+        lang = student_ctx.get("preferred_language") or state.get("preferred_language") or "te-IN"
+        system_instruction = build_teacher_system_instruction(student_ctx, state)
 
         eval_result = state.get("evaluation_result")
-        topic = state.get("active_topic_name", "Academic Topic")
-        formulas = state.get("verified_formulas_json", "None")
+        topic = state.get("active_topic_name") or "Academic Topic"
+        formulas = state.get("verified_formulas_json") or "None"
+        objectives = state.get("learning_objectives_json")
+        objectives_line = f"Verified Learning Objectives: {objectives}.\n" if objectives else ""
 
         # Determine teaching method & understanding signal
         if eval_result and not eval_result.get("is_correct", True):
@@ -301,9 +356,10 @@ class TeachingAgent:
 
         if eval_result and not eval_result.get("is_correct", True):
             prompt = (
-                f"Provide targeted remediation for a {tier} grade {grade} student ({stream}).\n"
+                f"Provide targeted remediation for {student_label}.\n"
                 f"Active Topic: {topic}.\n"
                 f"Verified Syllabus Formulas: {formulas}.\n"
+                f"{objectives_line}"
                 f"Question Asked: {state.get('quiz_question', {}).get('question_text', '')}.\n"
                 f"Student Answered: {state.get('student_answer', '')}.\n"
                 f"Diagnosed Misconception: {eval_result.get('misconception', 'Incorrect calculation')}.\n"
@@ -316,9 +372,10 @@ class TeachingAgent:
             )
         else:
             prompt = (
-                f"Teach the concept clearly for a {tier} grade {grade} student ({stream}).\n"
+                f"Teach the concept clearly for {student_label}.\n"
                 f"Active Topic: {topic}.\n"
                 f"Verified Syllabus Formulas: {formulas}.\n"
+                f"{objectives_line}"
                 f"Student Query: {state.get('user_message', 'Explain this topic')}.\n"
                 f"Preferred Language: {lang}.\n"
                 f"{misc_context}"
@@ -360,13 +417,21 @@ class TeachingAgent:
                         eval_fb=eval_fb,
                         eval_speech=eval_speech,
                         stream_sink=stream_sink,
+                        system_instruction=system_instruction,
                     )
                 else:
-                    res = await self.llm_service.generate(
+                    preferred_model = resolve_task_model_preference(
+                        self.llm_service,
+                        "teaching_agent",
+                        complexity="high",
+                    )
+                    res = await invoke_llm_generate(
+                        self.llm_service,
                         prompt=prompt,
-                        system_instruction=TEACHER_SYSTEM_INSTRUCTION,
+                        system_instruction=system_instruction,
                         temperature=0.4,
                         timeout=teacher_timeout,
+                        preferred_model=preferred_model,
                     )
                     record_agent_llm_usage(
                         state,

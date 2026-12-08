@@ -21,10 +21,20 @@ OUT_OF_SCOPE_REGEX = re.compile(
 )
 
 PROGRESS_REGEX = re.compile(
-    r"\b(my\s+progress|how\s+am\s+i\s+doing|my\s+score|my\s+mastery|track\s+record|performance|report)\b",
+    r"\b(my\s+progress|how\s+am\s+i\s+doing(?:\s+(?:in|on)\s+.+)?|what\s+is\s+my\s+(?:score|mastery|progress)|"
+    r"how\s+many\s+questions(?:\s+(?:did|have)\s+i\s+answer(?:ed)?)?|questions\s+answered|"
+    r"my\s+score|my\s+mastery|my\s+accuracy|track\s+record|performance|report)\b",
     re.IGNORECASE
 )
-PROGRESS_TELUGU = ["నా ప్రోగ్రెస్", "నా స్కోర్", "నా స్కోరు", "ప్రగతి", "రిపోర్ట్", "నా పరిస్థితి"]
+PROGRESS_TELUGU = [
+    "నా ప్రోగ్రెస్",
+    "నా స్కోర్",
+    "నా స్కోరు",
+    "ప్రగతి",
+    "రిపోర్ట్",
+    "నా పరిస్థితి",
+    "ఎన్ని ప్రశ్నలు",
+]
 
 MENTOR_REGEX = re.compile(
     r"\b(stress|tired|exhausted|burnout|anxiety|nervous|overwhelmed?|depressed|focus|distracted|demotivated?|motivat(?:e|ion)|habit)\b",
@@ -187,6 +197,8 @@ class MasterOrchestrator:
         # 3. Deterministic Intent Classification
         if PROGRESS_REGEX.search(msg_lower) or any(t in msg_lower for t in PROGRESS_TELUGU):
             wf = WorkflowType.PROGRESS_CHECK.value
+            if self.db_session and state.get("student_id"):
+                await self._hydrate_student_progress_metrics(state, msg)
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
             record_agent_trace(
@@ -337,3 +349,119 @@ class MasterOrchestrator:
             handoff_reason=route_reason,
         )
         return state
+
+    async def _hydrate_student_progress_metrics(self, state: AgentState, msg: str) -> None:
+        """
+        Hydrate verified, strictly student-scoped progress metrics from the database
+        without inventing missing data or exposing another student's records.
+        """
+        student_id = state.get("student_id")
+        if not self.db_session or not student_id:
+            return
+
+        from sqlalchemy import func, select, case
+        from backend.app.db.models.progress import LearningProgress
+        from backend.app.db.models.quiz import EvaluationResult, Quiz, QuizQuestion, StudentAnswer
+
+        try:
+            # Resolve explicitly named topic in progress inquiry when no specific generic phrase only
+            msg_lower = msg.lower()
+            is_generic_this_topic = any(p in msg_lower for p in ("this topic", "this chapter", "current topic"))
+            if not is_generic_this_topic:
+                res = await CurriculumTopicResolver.resolve_topic(
+                    session=self.db_session,
+                    query=msg,
+                    student_id=student_id,
+                    student_context=state.get("student_context"),
+                )
+                if res.status == "resolved" and res.topic_id:
+                    state["active_topic_id"] = res.topic_id
+                    state["active_topic_name"] = res.topic_title
+                    state["curriculum_topic_id"] = res.topic_id
+                    state["curriculum_topic_title"] = res.topic_title
+
+            ans_count_stmt = select(func.count(StudentAnswer.id)).where(
+                StudentAnswer.student_id == student_id
+            )
+            questions_answered = int((await self.db_session.execute(ans_count_stmt)).scalar() or 0)
+
+            eval_stats_stmt = select(
+                func.count(EvaluationResult.id),
+                func.avg(EvaluationResult.score),
+                func.sum(case((EvaluationResult.is_correct == 1, 1), else_=0)),
+            ).where(EvaluationResult.student_id == student_id)
+            eval_row = (await self.db_session.execute(eval_stats_stmt)).one()
+            evaluated_count = int(eval_row[0] or 0)
+            avg_score_val = float(eval_row[1]) if eval_row[1] is not None else None
+            correct_count = int(eval_row[2] or 0)
+
+            overall_prog_stmt = select(
+                func.count(LearningProgress.id),
+                func.avg(LearningProgress.mastery_score),
+            ).where(
+                LearningProgress.student_id == student_id,
+                LearningProgress.practice_count > 0,
+            )
+            overall_row = (await self.db_session.execute(overall_prog_stmt)).one()
+            topics_practiced = int(overall_row[0] or 0)
+            overall_mastery_val = float(overall_row[1]) if overall_row[1] is not None else None
+
+            topic_id = state.get("active_topic_id")
+            topic_name = state.get("active_topic_name")
+            topic_mastery_pct: Optional[int] = None
+            topic_practice_count = 0
+            topic_questions_answered = 0
+            has_topic_progress = False
+
+            if topic_id:
+                t_prog_stmt = select(LearningProgress).where(
+                    LearningProgress.student_id == student_id,
+                    LearningProgress.topic_id == topic_id,
+                )
+                t_prog = (await self.db_session.execute(t_prog_stmt)).scalar_one_or_none()
+                if t_prog is not None:
+                    has_topic_progress = True
+                    topic_practice_count = int(t_prog.practice_count or 0)
+                    topic_mastery_pct = round(float(t_prog.mastery_score) * 100)
+                    state["current_mastery"] = float(t_prog.mastery_score)
+
+                t_ans_stmt = (
+                    select(func.count(StudentAnswer.id))
+                    .join(QuizQuestion, StudentAnswer.question_id == QuizQuestion.id)
+                    .join(Quiz, QuizQuestion.quiz_id == Quiz.id)
+                    .where(
+                        StudentAnswer.student_id == student_id,
+                        Quiz.student_id == student_id,
+                        Quiz.topic_id == topic_id,
+                    )
+                )
+                topic_questions_answered = int((await self.db_session.execute(t_ans_stmt)).scalar() or 0)
+
+            perf_prev = dict(state.get("performance_analysis") or {})
+            if topic_mastery_pct is not None:
+                perf_prev["new_mastery"] = round(topic_mastery_pct / 100.0, 2)
+            elif overall_mastery_val is not None and "new_mastery" not in perf_prev:
+                perf_prev["new_mastery"] = round(overall_mastery_val, 2)
+
+            perf_prev["progress_metrics"] = {
+                "verified": True,
+                "metrics_source": "database",
+                "questions_answered": questions_answered,
+                "evaluated_count": evaluated_count,
+                "correct_count": correct_count,
+                "average_score_pct": round(avg_score_val * 100) if avg_score_val is not None else None,
+                "topics_practiced": topics_practiced,
+                "overall_mastery_pct": round(overall_mastery_val * 100) if overall_mastery_val is not None else None,
+                "topic_id": topic_id,
+                "topic_name": topic_name,
+                "has_topic_progress": has_topic_progress,
+                "topic_mastery_pct": topic_mastery_pct,
+                "topic_practice_count": topic_practice_count,
+                "topic_questions_answered": topic_questions_answered,
+            }
+            state["performance_analysis"] = perf_prev
+        except Exception as exc:
+            import logging
+            logging.getLogger("uvicorn.error").warning(
+                "Progress metric hydration in orchestrator skipped cleanly: %s", type(exc).__name__
+            )

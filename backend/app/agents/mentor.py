@@ -1,6 +1,225 @@
+import re
 from typing import Optional, Dict, Any
 from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
+from backend.app.schemas.educational_content import parse_markdown_to_blocks
+from backend.app.services.llm_service import (
+    invoke_llm_generate,
+    resolve_task_model_preference,
+)
+from backend.app.services.speech_cleaner import clean_text_for_speech
 from backend.app.services.token_observability import record_agent_llm_usage
+
+_COMPLEX_MENTOR_PROGRESS_RE = re.compile(
+    r"\b(advice|tip|tips|suggest|recommend|improve|why|how\s+can\s+i|what\s+should\s+i|"
+    r"stress|worried|anxious|nervous|motivat\w*|encourag\w*|weak(?:ness|concepts?)?|"
+    r"struggl\w*|plan|schedule|timetable|report|explain|review)\b",
+    re.IGNORECASE,
+)
+_COMPLEX_MENTOR_TELUGU = (
+    "సలహా",
+    "సూచన",
+    "టిప్స్",
+    "భయం",
+    "ఒత్తిడి",
+    "ఎలా మెరుగు",
+    "వివరించ",
+    "రిపోర్ట్",
+)
+_ASK_QUESTION_COUNT_RE = re.compile(
+    r"(how\s+many\s+questions|questions\s+(?:did\s+i|have\s+i)\s+answer|questions\s+answered|ఎన్ని ప్రశ్నలు)",
+    re.IGNORECASE,
+)
+_ASK_TOPIC_PROGRESS_RE = re.compile(
+    r"(\bthis\s+topic\b|\bthis\s+chapter\b|\bcurrent\s+topic\b|\bhow\s+am\s+i\s+doing\s+(?:in|on)\b|\bin\s+.+?\b)",
+    re.IGNORECASE,
+)
+_ASK_SCORE_RE = re.compile(
+    r"(\bmy\s+score\b|\bwhat\s+is\s+my\s+score\b|\bmy\s+mastery\b|\bmy\s+progress\b|\bmy\s+accuracy\b|"
+    r"\bhow\s+am\s+i\s+doing\b|నా స్కోర్|నా స్కోరు|నా ప్రోగ్రెస్|ప్రగతి|నా పరిస్థితి)",
+    re.IGNORECASE,
+)
+
+
+def _try_build_deterministic_progress_reply(
+    state: AgentState,
+    lang: str,
+) -> Optional[Dict[str, str]]:
+    """
+    Answer simple factual metric progress queries directly from verified student metrics
+    when present and reliable, avoiding unnecessary LLM calls while never fabricating
+    missing metrics or bypassing mentorship for complex/advice inquiries.
+    """
+    if state.get("workflow") != WorkflowType.PROGRESS_CHECK.value:
+        return None
+
+    msg = str(state.get("user_message") or state.get("user_query") or "").strip()
+    if not msg:
+        return None
+
+    msg_lower = msg.lower()
+    if _COMPLEX_MENTOR_PROGRESS_RE.search(msg_lower) or any(t in msg_lower for t in _COMPLEX_MENTOR_TELUGU):
+        return None
+
+    perf = state.get("performance_analysis") or {}
+    metrics = perf.get("progress_metrics") if isinstance(perf.get("progress_metrics"), dict) else None
+    has_direct_verified = bool(perf.get("verified_metrics"))
+
+    if not metrics and not has_direct_verified:
+        return None
+
+    asks_count = bool(_ASK_QUESTION_COUNT_RE.search(msg))
+    asks_topic = bool(
+        re.search(r"\b(this\s+topic|this\s+chapter|current\s+topic)\b", msg_lower)
+        or (
+            re.search(r"\bhow\s+am\s+i\s+doing\s+(?:in|on)\b", msg_lower)
+            and bool((metrics or {}).get("topic_name") or state.get("active_topic_name"))
+        )
+    )
+    asks_score = bool(_ASK_SCORE_RE.search(msg))
+
+    if not (asks_count or asks_topic or asks_score):
+        return None
+
+    is_english_pref = (lang or "").lower().startswith("en") and not any("\u0c00" <= ch <= "\u0c7f" for ch in msg)
+
+    if metrics and metrics.get("verified"):
+        q_count = metrics.get("questions_answered")
+        c_count = metrics.get("correct_count", 0)
+        avg_pct = metrics.get("average_score_pct")
+        topics_practiced = metrics.get("topics_practiced", 0)
+        overall_pct = metrics.get("overall_mastery_pct")
+        topic_id = metrics.get("topic_id") or state.get("active_topic_id")
+        topic_name = metrics.get("topic_name") or state.get("active_topic_name")
+        has_topic_prog = bool(metrics.get("has_topic_progress"))
+        t_mastery_pct = metrics.get("topic_mastery_pct")
+        t_practice = int(metrics.get("topic_practice_count") or 0)
+        t_q_count = int(metrics.get("topic_questions_answered") or 0)
+
+        if asks_count:
+            if q_count is None:
+                return None
+            if is_english_pref:
+                summary = (
+                    f"You have answered **{q_count}** quiz question(s) across **{topics_practiced}** topic(s)"
+                    + (f", with **{c_count}** correct (average score: **{avg_pct}%**)." if q_count > 0 and avg_pct is not None else ".")
+                )
+            else:
+                summary = (
+                    f"మీరు ఇప్పటివరకు **{q_count}** క్విజ్ ప్రశ్నలకు (**{topics_practiced}** అంశాలలో) సమాధానం ఇచ్చారు"
+                    + (f" — అందులో **{c_count}** సరైనవి (సగటు స్కోర్: **{avg_pct}%**)." if q_count > 0 and avg_pct is not None else ".")
+                    + f"\n\n(You have answered **{q_count}** quiz question(s) across **{topics_practiced}** topic(s).)"
+                )
+            return {
+                "markdown": f"### 📊 అభ్యాస గణాంకాలు (Progress Metrics)\n\n{summary}",
+                "speech": clean_text_for_speech(summary),
+                "outcome": "deterministic_progress_question_count",
+            }
+
+        if asks_topic:
+            if not topic_id or not topic_name:
+                return None
+            if not has_topic_prog and t_q_count == 0:
+                if metrics.get("metrics_source") != "database":
+                    return None
+                if is_english_pref:
+                    summary = (
+                        f"You have no recorded quiz attempts yet for **{topic_name}**. "
+                        "Ask for a quick quiz when you are ready to build your score!"
+                    )
+                else:
+                    summary = (
+                        f"**{topic_name}** అంశంలో మీకు ఇంకా క్విజ్ ప్రయత్నాలు నమోదు కాలేదు. "
+                        "సిద్ధంగా ఉన్నప్పుడు ఒక క్విజ్ ప్రయత్నించండి!\n\n"
+                        f"(No quiz attempts recorded yet for **{topic_name}**.)"
+                    )
+                return {
+                    "markdown": f"### 📊 అంశం పురోగతి (Topic Progress): {topic_name}\n\n{summary}",
+                    "speech": clean_text_for_speech(summary),
+                    "outcome": "deterministic_progress_topic_empty",
+                }
+            if t_mastery_pct is None:
+                return None
+            status_label = perf.get("status") or ("Mastered" if t_mastery_pct >= 80 else ("Practicing" if t_mastery_pct >= 50 else "Needs Remediation"))
+            if is_english_pref:
+                summary = (
+                    f"In **{topic_name}**, your current mastery is **{t_mastery_pct}%** "
+                    f"(Status: **{status_label}**, **{t_practice}** practice session(s), **{t_q_count}** quiz answer(s))."
+                )
+            else:
+                summary = (
+                    f"**{topic_name}** అంశంలో మీ ప్రస్తుత మాస్టరీ స్కోర్ **{t_mastery_pct}%** "
+                    f"(స్థితి: **{status_label}**, అభ్యాసాలు: **{t_practice}**, సమాధానాలు: **{t_q_count}**).\n\n"
+                    f"(In **{topic_name}**, your mastery is **{t_mastery_pct}%** across **{t_practice}** practice attempt(s).)"
+                )
+            return {
+                "markdown": f"### 📊 అంశం పురోగతి (Topic Progress): {topic_name}\n\n{summary}",
+                "speech": clean_text_for_speech(summary),
+                "outcome": "deterministic_progress_topic_summary",
+            }
+
+        if asks_score:
+            if q_count == 0 and topics_practiced == 0:
+                if metrics.get("metrics_source") != "database":
+                    return None
+                if is_english_pref:
+                    summary = (
+                        "You haven't answered any graded quiz questions yet, so your recorded score is not available yet. "
+                        "Take a quiz on any topic to see your score!"
+                    )
+                else:
+                    summary = (
+                        "మీరు ఇంకా గ్రేడ్ చేయబడిన క్విజ్ ప్రశ్నలకు సమాధానం ఇవ్వలేదు. ఏదైనా అంశంపై క్విజ్ పూర్తి చేసి మీ స్కోర్‌ను చూడండి!\n\n"
+                        "(You haven't answered any graded quiz questions yet.)"
+                    )
+                return {
+                    "markdown": f"### 📊 స్కోర్ సమాచారం (Score Summary)\n\n{summary}",
+                    "speech": clean_text_for_speech(summary),
+                    "outcome": "deterministic_progress_no_attempts",
+                }
+            display_pct = avg_pct if avg_pct is not None else overall_pct
+            if display_pct is None:
+                return None
+            if is_english_pref:
+                summary = (
+                    f"Your average quiz score is **{display_pct}%** across **{q_count}** answered question(s)"
+                    + (f" (overall topic mastery: **{overall_pct}%**)." if overall_pct is not None else ".")
+                )
+            else:
+                summary = (
+                    f"మీ సగటు క్విజ్ స్కోర్ **{display_pct}%** (**{q_count}** ప్రశ్నలకు సమాధానం ఇచ్చారు)"
+                    + (f", మొత్తం మాస్టరీ **{overall_pct}%**." if overall_pct is not None else ".")
+                    + f"\n\n(Average quiz score: **{display_pct}%** across **{q_count}** question(s).)"
+                )
+            return {
+                "markdown": f"### 📊 స్కోర్ సమాచారం (Score Summary)\n\n{summary}",
+                "speech": clean_text_for_speech(summary),
+                "outcome": "deterministic_progress_score_summary",
+            }
+
+    # Explicit verified metrics supplied directly in performance_analysis (unit/graph invocation without DB)
+    if has_direct_verified:
+        if asks_count and perf.get("questions_answered") is not None:
+            q_cnt = int(perf["questions_answered"])
+            txt = f"You have answered **{q_cnt}** quiz question(s)." if is_english_pref else (
+                f"మీరు ఇప్పటివరకు **{q_cnt}** ప్రశ్నలకు సమాధానం ఇచ్చారు.\n\n(You have answered **{q_cnt}** quiz question(s).)"
+            )
+            return {
+                "markdown": f"### 📊 అభ్యాస గణాంకాలు (Progress Metrics)\n\n{txt}",
+                "speech": clean_text_for_speech(txt),
+                "outcome": "deterministic_progress_question_count",
+            }
+        if asks_score and perf.get("average_score_pct") is not None:
+            s_pct = round(float(perf["average_score_pct"]))
+            txt = f"Your verified score is **{s_pct}%**." if is_english_pref else (
+                f"మీ ప్రస్తుత స్కోర్ **{s_pct}%**.\n\n(Your verified score is **{s_pct}%**.)"
+            )
+            return {
+                "markdown": f"### 📊 స్కోర్ సమాచారం (Score Summary)\n\n{txt}",
+                "speech": clean_text_for_speech(txt),
+                "outcome": "deterministic_progress_score_summary",
+            }
+
+    return None
 
 MENTOR_SYSTEM_INSTRUCTION = """
 You are an empathetic, inspiring Student Mentor for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
@@ -34,6 +253,26 @@ class StudentMentor:
         tier = student_ctx.get("education_level", "school")
         grade = student_ctx.get("grade_or_year", 10)
         lang = student_ctx.get("preferred_language", "te-IN")
+
+        deterministic_progress = _try_build_deterministic_progress_reply(state, lang)
+        if deterministic_progress is not None:
+            md_text = deterministic_progress["markdown"]
+            state["final_response"] = md_text
+            state["visual_content"] = md_text
+            state["speech_text"] = deterministic_progress["speech"]
+            blocks = parse_markdown_to_blocks(md_text)
+            state["structured_content"] = {
+                "title": "Progress Summary",
+                "blocks": [b.model_dump() for b in blocks],
+            }
+            state["is_terminal"] = True
+            record_agent_trace(
+                state=state,
+                agent_name="student_mentor",
+                outcome=deterministic_progress["outcome"],
+                handoff_reason="Answered simple progress query deterministically from verified metrics without LLM call",
+            )
+            return state
 
         # Check LLM budget BEFORE making an LLM call
         call_count = state.get("llm_call_count", 0)
@@ -100,10 +339,13 @@ class StudentMentor:
         try:
             if self.llm_service:
                 state["llm_call_count"] = call_count + 1
-                res = await self.llm_service.generate(
+                preferred_model = resolve_task_model_preference(self.llm_service, "student_mentor")
+                res = await invoke_llm_generate(
+                    self.llm_service,
                     prompt=prompt,
                     system_instruction=MENTOR_SYSTEM_INSTRUCTION,
                     temperature=0.7,
+                    preferred_model=preferred_model,
                 )
                 record_agent_llm_usage(
                     state,

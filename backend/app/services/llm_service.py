@@ -114,6 +114,11 @@ class LLMService(ABC):
         """Whether this adapter implements true incremental token streaming."""
         return False
 
+    @property
+    def supports_model_routing(self) -> bool:
+        """Whether this adapter safely supports per-call allowlisted `preferred_model` selection."""
+        return False
+
     @abstractmethod
     async def generate(
         self,
@@ -122,9 +127,11 @@ class LLMService(ABC):
         temperature: float = 0.7,
         json_schema: Optional[Type[BaseModel]] = None,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
+        preferred_model: Optional[str] = None,
     ) -> LLMResponse:
         """
-        Generate completion from LLM with optional system instruction and JSON schema validation.
+        Generate completion from LLM with optional system instruction, JSON schema validation,
+        and allowlisted per-call preferred model selection.
         """
         pass
 
@@ -135,6 +142,7 @@ class LLMService(ABC):
         temperature: float = 0.7,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
         chunk_idle_timeout: float = LLM_DEFAULT_CHUNK_IDLE_TIMEOUT_SECONDS,
+        preferred_model: Optional[str] = None,
     ) -> AsyncIterator[LLMStreamEventUnion]:
         """
         Stream incremental text deltas from the LLM for natural-language generation.
@@ -161,6 +169,7 @@ class GeminiAdapter(LLMService):
         api_key: Optional[str] = None,
         primary_model: Optional[str] = None,
         fallback_models: Optional[List[str]] = None,
+        lightweight_model: Optional[str] = None,
         client: Optional[object] = None,
         health_registry: Optional[ProviderHealthRegistry] = None,
     ):
@@ -172,6 +181,22 @@ class GeminiAdapter(LLMService):
 
         # Candidate model list ordered by priority
         self.candidate_models = [self.primary_model] + [m for m in self.fallback_models if m != self.primary_model]
+
+        # Allowlisted lightweight model for low-complexity tasks (never switches to unconfigured model)
+        configured_light = lightweight_model if lightweight_model is not None else os.getenv("GEMINI_LIGHTWEIGHT_MODEL")
+        if configured_light is not None:
+            cleaned_light = configured_light.strip()
+            self.lightweight_model: Optional[str] = cleaned_light if cleaned_light in self.candidate_models else None
+            if cleaned_light and self.lightweight_model is None:
+                logger.warning(
+                    "Ignoring unconfigured GEMINI_LIGHTWEIGHT_MODEL '%s'; must be in candidate_models.",
+                    sanitize_code(cleaned_light, "unknown", max_len=64),
+                )
+        else:
+            self.lightweight_model = next(
+                (m for m in self.candidate_models if "lite" in m.lower()),
+                None,
+            )
 
         # Thread-safe health-check cache: model_name -> (is_healthy: bool, timestamp: float)
         self._health_lock = threading.Lock()
@@ -489,6 +514,22 @@ class GeminiAdapter(LLMService):
         """GeminiAdapter supports true incremental token streaming."""
         return True
 
+    @property
+    def supports_model_routing(self) -> bool:
+        """GeminiAdapter supports allowlisted per-call preferred_model routing."""
+        return True
+
+    def _resolve_candidate_order(self, preferred_model: Optional[str]) -> List[str]:
+        """
+        Place `preferred_model` first ONLY when it belongs to configured `candidate_models`;
+        otherwise preserve the default ordered candidate list (fail-closed).
+        """
+        if isinstance(preferred_model, str):
+            chosen = preferred_model.strip()
+            if chosen and chosen in self.candidate_models:
+                return [chosen] + [m for m in self.candidate_models if m != chosen]
+        return list(self.candidate_models)
+
     def _sync_generate(
         self,
         model_name: str,
@@ -545,13 +586,14 @@ class GeminiAdapter(LLMService):
         temperature: float = 0.7,
         json_schema: Optional[Type[BaseModel]] = None,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
+        preferred_model: Optional[str] = None,
     ) -> LLMResponse:
         """
         Generate response with automatic fallback through candidate models on failure.
         """
         last_error: Optional[Exception] = None
 
-        for model_name in self.candidate_models:
+        for model_name in self._resolve_candidate_order(preferred_model):
             if self._is_model_suppressed(model_name):
                 continue
 
@@ -585,6 +627,7 @@ class GeminiAdapter(LLMService):
         temperature: float = 0.7,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
         chunk_idle_timeout: float = LLM_DEFAULT_CHUNK_IDLE_TIMEOUT_SECONDS,
+        preferred_model: Optional[str] = None,
     ) -> AsyncIterator[LLMStreamEventUnion]:
         """
         Stream text tokens from Gemini candidate models.
@@ -599,9 +642,10 @@ class GeminiAdapter(LLMService):
         use_async = self._has_configured_async_stream()
         last_error: Optional[Exception] = None
         last_error_code = "LLM_STREAM_ERROR"
-        last_model = self.primary_model
+        candidate_order = self._resolve_candidate_order(preferred_model)
+        last_model = candidate_order[0] if candidate_order else self.primary_model
 
-        for model_name in self.candidate_models:
+        for model_name in candidate_order:
             if self._is_model_suppressed(model_name):
                 continue
 
@@ -741,6 +785,8 @@ class MockStreamingLLMAdapter(LLMService):
         chunks: Optional[List[str]] = None,
         chunk_delay_seconds: float = 0.0,
         model_name: str = "mock-streaming-llm",
+        lightweight_model: Optional[str] = None,
+        candidate_models: Optional[List[str]] = None,
         fail_after_chunk: Optional[int] = None,
         error_code: str = "MOCK_STREAM_ERROR",
         error_message: str = "Simulated mock LLM stream failure.",
@@ -750,6 +796,17 @@ class MockStreamingLLMAdapter(LLMService):
         self.chunks = list(chunks) if chunks is not None else list(self.DEFAULT_CHUNKS)
         self.chunk_delay_seconds = chunk_delay_seconds
         self.model_name = model_name
+        self.primary_model = model_name
+        base_candidates = list(candidate_models) if candidate_models else [model_name]
+        if model_name not in base_candidates:
+            base_candidates.insert(0, model_name)
+        if lightweight_model and lightweight_model in base_candidates:
+            self.lightweight_model: Optional[str] = lightweight_model
+        else:
+            self.lightweight_model = lightweight_model if (lightweight_model and candidate_models is None) else None
+            if self.lightweight_model and self.lightweight_model not in base_candidates:
+                base_candidates.append(self.lightweight_model)
+        self.candidate_models = base_candidates
         self.fail_after_chunk = fail_after_chunk
         self.error_code = error_code
         self.error_message = error_message
@@ -760,10 +817,22 @@ class MockStreamingLLMAdapter(LLMService):
         self.stream_calls: int = 0
         self.cancelled_count: int = 0
         self.closed_count: int = 0
+        self.selected_models: List[str] = []
 
     @property
     def supports_streaming(self) -> bool:
         return True
+
+    @property
+    def supports_model_routing(self) -> bool:
+        return True
+
+    def _select_model(self, preferred_model: Optional[str]) -> str:
+        if isinstance(preferred_model, str):
+            chosen = preferred_model.strip()
+            if chosen and chosen in self.candidate_models:
+                return chosen
+        return self.model_name
 
     async def generate(
         self,
@@ -772,9 +841,12 @@ class MockStreamingLLMAdapter(LLMService):
         temperature: float = 0.7,
         json_schema: Optional[Type[BaseModel]] = None,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
+        preferred_model: Optional[str] = None,
     ) -> LLMResponse:
         """Deterministic batch fallback matching existing LLMService contract."""
         self.generate_calls += 1
+        active_model = self._select_model(preferred_model)
+        self.selected_models.append(active_model)
         t0 = time.perf_counter()
         if self.chunk_delay_seconds > 0:
             await asyncio.wait_for(
@@ -792,7 +864,7 @@ class MockStreamingLLMAdapter(LLMService):
         latency_ms = round((time.perf_counter() - t0) * 1000.0, 2)
         return LLMResponse(
             content=full_text,
-            model=self.model_name,
+            model=active_model,
             usage=TokenUsage(
                 prompt_tokens=max(1, len(prompt) // 4),
                 candidate_tokens=max(1, len(full_text) // 4),
@@ -809,9 +881,12 @@ class MockStreamingLLMAdapter(LLMService):
         temperature: float = 0.7,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
         chunk_idle_timeout: float = LLM_DEFAULT_CHUNK_IDLE_TIMEOUT_SECONDS,
+        preferred_model: Optional[str] = None,
     ) -> AsyncIterator[LLMStreamEventUnion]:
         """Yield deterministic LLMTokenDelta chunks followed by completion or simulated error."""
         self.stream_calls += 1
+        active_model = self._select_model(preferred_model)
+        self.selected_models.append(active_model)
         t0 = time.perf_counter()
         deadline = (t0 + timeout) if (timeout is not None and timeout > 0) else None
         accumulated_parts: List[str] = []
@@ -822,7 +897,7 @@ class MockStreamingLLMAdapter(LLMService):
         try:
             if self.fail_after_chunk == 0:
                 yield LLMStreamError(
-                    model=self.model_name,
+                    model=active_model,
                     sequence_index=0,
                     error_code=self.error_code,
                     message=self.error_message,
@@ -843,7 +918,7 @@ class MockStreamingLLMAdapter(LLMService):
                         )
                     except asyncio.TimeoutError:
                         yield LLMStreamError(
-                            model=self.model_name,
+                            model=active_model,
                             sequence_index=seq_idx,
                             error_code=timeout_code,
                             message=f"Mock stream timed out before chunk {idx}.",
@@ -858,7 +933,7 @@ class MockStreamingLLMAdapter(LLMService):
                     accumulated_parts.append(piece)
                     accumulated_chars += len(piece)
                     yield LLMTokenDelta(
-                        model=self.model_name,
+                        model=active_model,
                         sequence_index=seq_idx,
                         delta_text=piece,
                         accumulated_chars=accumulated_chars,
@@ -867,7 +942,7 @@ class MockStreamingLLMAdapter(LLMService):
 
                 if self.fail_after_chunk is not None and (idx + 1) >= self.fail_after_chunk:
                     yield LLMStreamError(
-                        model=self.model_name,
+                        model=active_model,
                         sequence_index=seq_idx,
                         error_code=self.error_code,
                         message=self.error_message,
@@ -880,7 +955,7 @@ class MockStreamingLLMAdapter(LLMService):
             prompt_tokens = max(1, len(prompt) // 4)
             cand_tokens = max(1, len(full_text) // 4)
             yield LLMStreamCompleted(
-                model=self.model_name,
+                model=active_model,
                 sequence_index=seq_idx,
                 full_text=full_text,
                 usage=TokenUsage(
@@ -893,7 +968,7 @@ class MockStreamingLLMAdapter(LLMService):
             )
         except _StreamStepTimeout as exc:
             yield LLMStreamError(
-                model=self.model_name,
+                model=active_model,
                 sequence_index=seq_idx,
                 error_code=exc.error_code,
                 message=str(exc),
@@ -906,6 +981,75 @@ class MockStreamingLLMAdapter(LLMService):
             raise
         finally:
             self.closed_count += 1
+
+
+def is_model_routing_enabled() -> bool:
+    """Return True unless task-to-model routing is explicitly disabled via environment."""
+    raw = (os.getenv("LLM_MODEL_ROUTING_ENABLED", "true") or "").strip().lower()
+    return raw not in ("0", "false", "no", "off")
+
+
+def resolve_task_model_preference(
+    llm_service: Optional[object],
+    task_role: str,
+    *,
+    complexity: str = "standard",
+) -> Optional[str]:
+    """
+    Explicit, fail-closed task-to-model routing policy using only allowlisted candidates.
+
+    - Complex teaching (`teaching_agent`), grading/misconception analysis (`evaluation_agent`),
+      and high-complexity remediation/challenging quizzes keep the stronger primary model (`None`).
+    - Lightweight tasks (`student_mentor`, `study_planner`, standard `quiz_agent`) use the
+      adapter's allowlisted `lightweight_model` ONLY if configured in `candidate_models`.
+    """
+    if llm_service is None or getattr(llm_service, "supports_model_routing", False) is not True:
+        return None
+    if not is_model_routing_enabled():
+        return None
+
+    lightweight_roles = {"student_mentor", "study_planner", "quiz_agent"}
+    if task_role not in lightweight_roles or complexity == "high":
+        return None
+
+    light_model = getattr(llm_service, "lightweight_model", None)
+    candidates = getattr(llm_service, "candidate_models", None)
+    if (
+        isinstance(light_model, str)
+        and light_model.strip()
+        and isinstance(candidates, (list, tuple))
+        and light_model.strip() in candidates
+    ):
+        return light_model.strip()
+    return None
+
+
+async def invoke_llm_generate(
+    llm_service: Any,
+    *,
+    prompt: str,
+    system_instruction: Optional[str] = None,
+    temperature: float = 0.7,
+    json_schema: Optional[Type[BaseModel]] = None,
+    timeout: Optional[float] = None,
+    preferred_model: Optional[str] = None,
+) -> LLMResponse:
+    """
+    Invoke `llm_service.generate` passing `preferred_model` only when supported and selected,
+    preserving full backward compatibility with mock objects and custom test doubles.
+    """
+    kwargs: Dict[str, Any] = {
+        "prompt": prompt,
+        "system_instruction": system_instruction,
+        "temperature": temperature,
+    }
+    if json_schema is not None:
+        kwargs["json_schema"] = json_schema
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    if preferred_model and getattr(llm_service, "supports_model_routing", False) is True:
+        kwargs["preferred_model"] = preferred_model
+    return await llm_service.generate(**kwargs)
 
 
 _LLM_REGISTRY: Dict[str, Type[LLMService]] = {

@@ -8,6 +8,7 @@ from backend.app.agents.state import (
     MAX_GRAPH_HOPS,
     DEFAULT_MAX_LOOPS,
     record_agent_trace,
+    should_invoke_teacher_remediation,
 )
 from backend.app.agents.orchestrator import MasterOrchestrator
 from backend.app.agents.planner import StudyPlanner
@@ -164,12 +165,16 @@ def create_agent_graph(
 
         if wf == WorkflowType.EVALUATION_WITH_REMEDIATION.value:
             if not is_correct:
-                return "teacher"  # Deliver remediation
+                needs_teacher, _ = should_invoke_teacher_remediation(state)
+                if needs_teacher:
+                    return "teacher"
             return "end"
 
         if wf == WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value:
             if not is_correct:
-                return "teacher"  # Remediation first, then follow-up quiz
+                needs_teacher, _ = should_invoke_teacher_remediation(state)
+                if needs_teacher:
+                    return "teacher"  # Remediation first, then follow-up quiz
             return "quiz"       # Direct to next quiz challenge
 
         if wf == WorkflowType.CONCEPT_REMEDIATION.value:

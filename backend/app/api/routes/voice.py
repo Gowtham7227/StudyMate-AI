@@ -1590,7 +1590,7 @@ async def _execute_cognitive_turn_scoped(
             "user_message": user_message,
             "conversation_history": history,
             "hop_count": 0,
-            "loop_count": 0,
+            "loop_count": remediation_count,
             "maximum_loop_count": 3,
             "llm_call_count": 0,
             "max_llm_budget": 1,

@@ -1,18 +1,67 @@
 from typing import Optional, Dict, Any
-from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
+from backend.app.agents.state import (
+    AgentState,
+    WorkflowType,
+    record_agent_trace,
+    resolve_student_tier_profile,
+)
+from backend.app.services.llm_service import (
+    invoke_llm_generate,
+    resolve_task_model_preference,
+)
 from backend.app.services.token_observability import record_agent_llm_usage
 
-STUDY_PLANNER_SYSTEM_INSTRUCTION = """
-You are an expert Academic Study Planner for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
+_PLANNER_UNIVERSAL_PREFIX = """You are an expert Academic Study Planner.
 Your mission is to produce a structured, realistic, and stress-free daily or weekly study schedule.
 Key Rules:
-1. Divide study blocks into 45-minute focused sessions followed by 10-minute breaks (Pomodoro technique).
-2. For Intermediate MPC: Balance Mathematics, Physics, and Chemistry equally.
-3. For Intermediate BiPC: Balance Biology (Botany/Zoology), Physics, and Chemistry.
-4. For School students: Prioritize foundational Math and Science concepts.
-5. Provide actionable daily milestones in clear, friendly Telugu and English.
-6. Never recommend college or engineering curriculum.
-"""
+1. Divide study blocks into 45-minute focused sessions followed by 10-minute breaks (Pomodoro technique)."""
+
+_PLANNER_TIER_RULES: Dict[str, str] = {
+    "school_primary": (
+        "2. For Classes 1-5: Keep study blocks gentle and encouraging, prioritizing foundational arithmetic, "
+        "curiosity-driven reading, and short daily practice."
+    ),
+    "school_secondary": (
+        "2. For Classes 6-10: Prioritize foundational Mathematics and Science concepts, textbook exercises, "
+        "and regular formula revision."
+    ),
+    "school_unspecified_grade": (
+        "2. For Foundational Students (Grade Unspecified): Prioritize core Mathematics and Science fundamentals "
+        "and steady practice without assuming a specific class level."
+    ),
+    "intermediate_mpc": (
+        "2. For Intermediate MPC: Balance Mathematics, Physics, and Chemistry equally across problem-solving "
+        "and derivation blocks."
+    ),
+    "intermediate_bipc": (
+        "2. For Intermediate BiPC: Balance Biology (Botany/Zoology), Physics, and Chemistry equally across "
+        "conceptual recall and quantitative blocks."
+    ),
+    "intermediate_unspecified_stream": (
+        "2. For Higher-Secondary Students (Stream Unspecified): Balance core stream subjects evenly using "
+        "active recall and practice blocks without assuming a specific specialization stream."
+    ),
+    "general_fallback": (
+        "2. General Study Guidance (Tier Unspecified): Prioritize core syllabus concepts, daily revision, "
+        "and balanced practice sessions without assuming grade or specialization."
+    ),
+}
+
+_PLANNER_UNIVERSAL_SUFFIX = """3. Provide actionable daily milestones in clear, friendly Telugu and English.
+4. Never recommend college or engineering curriculum."""
+
+
+def build_planner_system_instruction(
+    student_context: Optional[Dict[str, Any]] = None,
+    state: Optional[AgentState] = None,
+) -> str:
+    """Build dynamic tier-specific study planner system instructions without leaking unrelated tiers."""
+    profile = resolve_student_tier_profile(student_context, state)
+    tier_rule = _PLANNER_TIER_RULES[profile["tier_key"]]
+    return f"{_PLANNER_UNIVERSAL_PREFIX}\n{tier_rule}\n{_PLANNER_UNIVERSAL_SUFFIX}"
+
+
+STUDY_PLANNER_SYSTEM_INSTRUCTION = build_planner_system_instruction(None)
 
 class StudyPlanner:
     """
@@ -53,18 +102,21 @@ class StudyPlanner:
             return state
 
         student_ctx = state.get("student_context") or {}
-        tier = student_ctx.get("education_level", "school")
-        grade = student_ctx.get("grade_or_year", 10)
-        stream = student_ctx.get("group_stream", "")
-        lang = student_ctx.get("preferred_language", "te-IN")
+        tier_profile = resolve_student_tier_profile(student_ctx, state)
+        tier = tier_profile["education_level"]
+        grade = tier_profile["grade_or_year"]
+        stream = tier_profile["group_stream"]
+        student_label = tier_profile["label"]
+        lang = student_ctx.get("preferred_language") or state.get("preferred_language") or "te-IN"
+        system_instruction = build_planner_system_instruction(student_ctx, state)
 
         rev_note = ""
         if state.get("is_revision_due"):
             rev_note = f" Spaced repetition revision is currently DUE for: {state.get('active_topic_name', 'current topic')}. Prioritize this topic in the schedule."
 
+        topic_note = f" Active Topic: {state['active_topic_name']}." if state.get("active_topic_name") else ""
         prompt = (
-            f"Generate a daily study plan for a {tier.upper()} student in Grade/Year {grade} "
-            f"({f'Stream: {stream}' if stream else 'General'}). "
+            f"Generate a daily study plan for {student_label}.{topic_note} "
             f"Preferred response language: {lang}. "
             f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}"
         )
@@ -72,10 +124,13 @@ class StudyPlanner:
         try:
             if self.llm_service:
                 state["llm_call_count"] = call_count + 1
-                res = await self.llm_service.generate(
+                preferred_model = resolve_task_model_preference(self.llm_service, "study_planner")
+                res = await invoke_llm_generate(
+                    self.llm_service,
                     prompt=prompt,
-                    system_instruction=STUDY_PLANNER_SYSTEM_INSTRUCTION,
+                    system_instruction=system_instruction,
                     temperature=0.5,
+                    preferred_model=preferred_model,
                 )
                 record_agent_llm_usage(
                     state,
@@ -102,11 +157,11 @@ class StudyPlanner:
                     state=state,
                     agent_name="study_planner",
                     outcome="plan_formulated",
-                    handoff_reason=f"Formulated personalized plan for {tier} grade {grade}",
+                    handoff_reason=f"Formulated personalized plan for {student_label}",
                 )
             else:
                 default_plan = (
-                    f"45-Minute Block Plan for {tier.capitalize()} Year {grade}:\n"
+                    f"45-Minute Block Plan for {student_label}:\n"
                     "1. Block 1 (45m): Concept study & core formula review.\n"
                     "2. Break (10m): Hydrate & relax eyes.\n"
                     "3. Block 2 (45m): Practice questions & problem solving.\n"

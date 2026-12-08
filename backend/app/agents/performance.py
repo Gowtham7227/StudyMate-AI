@@ -1,5 +1,10 @@
 from typing import Optional, Dict, Any, List
-from backend.app.agents.state import AgentState, record_agent_trace
+from backend.app.agents.state import (
+    AgentState,
+    WorkflowType,
+    record_agent_trace,
+    should_invoke_teacher_remediation,
+)
 
 class PerformanceAnalyst:
     """
@@ -56,6 +61,14 @@ class PerformanceAnalyst:
             rec_diff = "easy"
             recommendation = "Fundamental concept review recommended."
 
+        wf = state.get("workflow")
+        deeper_needed, deeper_reason = should_invoke_teacher_remediation(state)
+        is_eval_remediation = wf in (
+            WorkflowType.EVALUATION_WITH_REMEDIATION.value,
+            WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value,
+            WorkflowType.CONCEPT_REMEDIATION.value,
+        )
+
         analysis = {
             "topic_id": state.get("active_topic_id"),
             "topic_name": state.get("active_topic_name", "General"),
@@ -65,9 +78,16 @@ class PerformanceAnalyst:
             "status": status,
             "recommended_difficulty": rec_diff,
             "needs_remediation": not is_correct or new_mastery < 0.6,
+            "deeper_teaching_needed": deeper_needed if is_eval_remediation else False,
+            "remediation_routing_reason": deeper_reason if is_eval_remediation else None,
             "recommendation": recommendation,
             "weak_concepts": weak,
         }
+        if isinstance(prev_analysis.get("progress_metrics"), dict):
+            analysis["progress_metrics"] = dict(prev_analysis["progress_metrics"])
+        for extra_key in ("verified_metrics", "questions_answered", "average_score_pct", "practice_count"):
+            if extra_key in prev_analysis:
+                analysis[extra_key] = prev_analysis[extra_key]
 
         state["previous_mastery"] = current_mastery
         state["current_mastery"] = new_mastery
@@ -75,10 +95,14 @@ class PerformanceAnalyst:
         state["weak_concepts"] = weak
         state["performance_analysis"] = analysis
 
+        trace_reason = f"Deterministic mastery update: {current_mastery} -> {new_mastery} ({status})"
+        if is_eval_remediation and not is_correct and not deeper_needed:
+            trace_reason += f"; skipped redundant teacher call ({deeper_reason})"
+
         record_agent_trace(
             state=state,
             agent_name="performance_analyst",
             outcome="mastery_computed",
-            handoff_reason=f"Deterministic mastery update: {current_mastery} -> {new_mastery} ({status})",
+            handoff_reason=trace_reason,
         )
         return state

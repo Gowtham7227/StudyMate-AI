@@ -1,5 +1,6 @@
 import datetime
-from typing import TypedDict, Optional, List, Dict, Any
+import re
+from typing import TypedDict, Optional, List, Dict, Any, Tuple
 from enum import Enum
 
 class WorkflowType(str, Enum):
@@ -187,3 +188,195 @@ def record_agent_trace(
         "error": redact_sensitive_text(error) if error else None,
     }
     state["agent_execution_history"].append(trace_entry)
+
+
+_EXPLICIT_EXPLAIN_RE = re.compile(
+    r"\b(explain(?:\s+in\s+detail)?|teach(?:\s+me)?(?:\s+again)?|re[- ]?teach|"
+    r"help\s+me\s+understand|walk\s+me\s+through|in\s+detail|step\s+by\s+step|why)\b",
+    re.IGNORECASE,
+)
+_EXPLICIT_EXPLAIN_TELUGU = (
+    "వివరించు",
+    "వివరంగా",
+    "మళ్లీ చెప్పు",
+    "మళ్లీ వివరించండి",
+    "ఎందుకు",
+    "అర్థం కాలేదు",
+)
+
+
+def _has_sufficient_evaluation_explanation(eval_res: Dict[str, Any]) -> bool:
+    """
+    Return True only when EvaluationAgent already produced substantive feedback AND
+    either a worked multi-step solution or thorough conceptual explanation.
+    Generic errors/short templates fail closed (returning False) so TeachingAgent helps.
+    """
+    if not isinstance(eval_res, dict):
+        return False
+
+    feedback = str(eval_res.get("feedback") or "").strip()
+    solution = str(eval_res.get("step_by_step_solution") or "").strip()
+    fb_lower = feedback.lower()
+
+    if not feedback or "evaluation error" in fb_lower or fb_lower.startswith("the expected answer is:"):
+        return False
+
+    has_substantive_feedback = len(feedback) >= 40 or len(feedback.split()) >= 7
+    if not has_substantive_feedback:
+        return False
+
+    sol_lower = solution.lower()
+    has_substantive_solution = (
+        len(solution) >= 55
+        or "\n" in solution
+        or "step" in sol_lower
+        or len(feedback) >= 120
+    )
+    return has_substantive_solution
+
+
+def should_invoke_teacher_remediation(state: AgentState) -> Tuple[bool, str]:
+    """
+    Decide conservatively whether an incorrect/remediation turn needs TeachingAgent.
+
+    Skips redundant TeachingAgent LLM generation ONLY when:
+    - EvaluationAgent already provided a sufficient explanation/solution,
+    - Student did not ask for detailed teaching or re-explanation, AND
+    - Student is not showing repeated struggle (loop_count == 0, no prior active
+      misconceptions, and < 2 accumulated weak concepts).
+    """
+    wf = state.get("workflow")
+    if wf == WorkflowType.CONCEPT_REMEDIATION.value:
+        return True, "concept_remediation_workflow"
+
+    eval_res = state.get("evaluation_result")
+    if not isinstance(eval_res, dict) or not eval_res:
+        if wf in (
+            WorkflowType.EVALUATION_WITH_REMEDIATION.value,
+            WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value,
+        ):
+            return True, "missing_evaluation_result"
+        return False, "no_remediation_workflow"
+
+    if eval_res.get("is_correct") is True:
+        return False, "answer_correct"
+
+    msg = str(state.get("user_message") or state.get("user_query") or "").strip().lower()
+    if _EXPLICIT_EXPLAIN_RE.search(msg) or any(tok in msg for tok in _EXPLICIT_EXPLAIN_TELUGU):
+        return True, "explicit_explanation_requested"
+
+    if int(state.get("loop_count", 0) or 0) >= 1:
+        return True, "repeated_struggle_remediation_count"
+
+    if len(state.get("active_misconceptions") or []) >= 1:
+        return True, "persistent_active_misconception"
+
+    if len(state.get("weak_concepts") or []) >= 2:
+        return True, "multiple_weak_concepts"
+
+    if not _has_sufficient_evaluation_explanation(eval_res):
+        return True, "evaluation_explanation_insufficient"
+
+    return False, "evaluation_explanation_sufficient"
+
+
+def _parse_numeric_grade(raw_grade: Any) -> Optional[int]:
+    """Parse integer grade or year safely without guessing when absent or invalid."""
+    if raw_grade is None or isinstance(raw_grade, bool):
+        return None
+    if isinstance(raw_grade, int):
+        return raw_grade if 1 <= raw_grade <= 12 else None
+    text = str(raw_grade).strip()
+    m = re.search(r"\b(\d{1,2})\b", text)
+    if not m:
+        return None
+    val = int(m.group(1))
+    return val if 1 <= val <= 12 else None
+
+
+def resolve_student_tier_profile(
+    student_context: Optional[Dict[str, Any]],
+    fallback_state: Optional[AgentState] = None,
+) -> Dict[str, Any]:
+    """
+    Normalize student education tier metadata without fabricating missing grade or stream.
+
+    Returns:
+        Dict with keys: `tier_key`, `education_level`, `grade_or_year`, `group_stream`, `label`.
+    """
+    ctx = student_context if isinstance(student_context, dict) else {}
+    raw_level = ctx.get("education_level")
+    if raw_level is None and isinstance(fallback_state, dict):
+        raw_level = fallback_state.get("education_level")
+    norm_level = str(raw_level).strip().lower() if isinstance(raw_level, str) and raw_level.strip() else None
+
+    raw_grade = ctx.get("grade_or_year")
+    if raw_grade is None and isinstance(fallback_state, dict):
+        raw_grade = fallback_state.get("grade_or_year")
+    grade_num = _parse_numeric_grade(raw_grade)
+
+    raw_stream = ctx.get("group_stream")
+    if raw_stream is None and isinstance(fallback_state, dict):
+        raw_stream = fallback_state.get("group_stream")
+    stream_norm: Optional[str] = None
+    if isinstance(raw_stream, str):
+        s_clean = raw_stream.strip().upper()
+        if s_clean == "MPC":
+            stream_norm = "MPC"
+        elif s_clean == "BIPC":
+            stream_norm = "BiPC"
+
+    if norm_level in ("school", "high_school", "primary", "secondary"):
+        canonical_level: Optional[str] = "school"
+        if grade_num is not None and 1 <= grade_num <= 5:
+            tier_key = "school_primary"
+        elif grade_num is not None and 6 <= grade_num <= 10:
+            tier_key = "school_secondary"
+        else:
+            tier_key = "school_unspecified_grade"
+        label = (
+            f"a school grade {grade_num} student"
+            if grade_num is not None
+            else "a school student (grade unspecified)"
+        )
+        return {
+            "tier_key": tier_key,
+            "education_level": canonical_level,
+            "grade_or_year": grade_num,
+            "group_stream": None,
+            "label": label,
+        }
+
+    if norm_level in ("intermediate", "higher_secondary", "junior_college") or stream_norm in ("MPC", "BiPC"):
+        canonical_level = "intermediate"
+        if stream_norm == "MPC":
+            tier_key = "intermediate_mpc"
+        elif stream_norm == "BiPC":
+            tier_key = "intermediate_bipc"
+        else:
+            tier_key = "intermediate_unspecified_stream"
+
+        clean_year = grade_num if grade_num in (1, 2) else None
+        if clean_year is not None and stream_norm is not None:
+            label = f"an intermediate grade {clean_year} student ({stream_norm})"
+        elif clean_year is not None:
+            label = f"an intermediate grade {clean_year} student (stream unspecified)"
+        elif stream_norm is not None:
+            label = f"an intermediate student ({stream_norm})"
+        else:
+            label = "an intermediate student (stream unspecified)"
+        return {
+            "tier_key": tier_key,
+            "education_level": canonical_level,
+            "grade_or_year": clean_year,
+            "group_stream": stream_norm,
+            "label": label,
+        }
+
+    return {
+        "tier_key": "general_fallback",
+        "education_level": None,
+        "grade_or_year": None,
+        "group_stream": None,
+        "label": "a student (tier/grade unspecified)",
+    }

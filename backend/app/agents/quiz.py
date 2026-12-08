@@ -1,7 +1,11 @@
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from backend.app.agents.state import AgentState, record_agent_trace
+from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
 from backend.app.schemas.educational_content import ContentBlock
+from backend.app.services.llm_service import (
+    invoke_llm_generate,
+    resolve_task_model_preference,
+)
 from backend.app.services.speech_cleaner import clean_text_for_speech
 from backend.app.services.token_observability import record_agent_llm_usage
 
@@ -120,11 +124,31 @@ class QuizAgent:
         try:
             if self.llm_service:
                 state["llm_call_count"] = call_count + 1
-                res = await self.llm_service.generate(
+                quiz_complexity = (
+                    "high"
+                    if (
+                        target_diff == "challenging"
+                        or bool(active_miscs)
+                        or state.get("workflow")
+                        in (
+                            WorkflowType.CONCEPT_REMEDIATION.value,
+                            WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value,
+                        )
+                    )
+                    else "standard"
+                )
+                preferred_model = resolve_task_model_preference(
+                    self.llm_service,
+                    "quiz_agent",
+                    complexity=quiz_complexity,
+                )
+                res = await invoke_llm_generate(
+                    self.llm_service,
                     prompt=prompt,
                     system_instruction=QUIZ_AGENT_SYSTEM_INSTRUCTION,
                     temperature=0.4,
                     json_schema=QuizQuestionSchema,
+                    preferred_model=preferred_model,
                 )
                 record_agent_llm_usage(
                     state,

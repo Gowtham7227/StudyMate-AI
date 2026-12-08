@@ -4,6 +4,10 @@ from pydantic import BaseModel, Field
 import re
 from backend.app.agents.state import AgentState, record_agent_trace
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
+from backend.app.services.llm_service import (
+    invoke_llm_generate,
+    resolve_task_model_preference,
+)
 from backend.app.services.speech_cleaner import clean_text_for_speech
 from backend.app.services.token_observability import record_agent_llm_usage
 
@@ -274,11 +278,18 @@ class EvaluationAgent:
         try:
             if self.llm_service:
                 state["llm_call_count"] = call_count + 1
-                res = await self.llm_service.generate(
+                preferred_model = resolve_task_model_preference(
+                    self.llm_service,
+                    "evaluation_agent",
+                    complexity="high",
+                )
+                res = await invoke_llm_generate(
+                    self.llm_service,
                     prompt=prompt,
                     system_instruction=EVALUATION_SYSTEM_INSTRUCTION,
                     temperature=0.2,
                     json_schema=EvaluationResultSchema,
+                    preferred_model=preferred_model,
                 )
                 record_agent_llm_usage(
                     state,
