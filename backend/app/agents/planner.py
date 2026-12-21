@@ -1,10 +1,20 @@
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.app.agents.state import (
     AgentState,
     WorkflowType,
     format_compact_knowledge_signals,
+    record_agent_handoff,
     record_agent_trace,
+    record_autonomous_decision,
     resolve_student_tier_profile,
+)
+from backend.app.db.models.student import Student
+from backend.app.services.autonomous_goal_service import (
+    AutonomousGoalService,
+    parse_goal_request,
 )
 from backend.app.services.llm_service import (
     invoke_llm_generate,
@@ -72,8 +82,65 @@ class StudyPlanner:
     - Strictly enforces LLM budget limits before making external calls.
     """
 
-    def __init__(self, llm_service: Optional[object] = None):
+    def __init__(
+        self,
+        llm_service: Optional[object] = None,
+        db_session: Optional[AsyncSession] = None,
+    ):
         self.llm_service = llm_service
+        self.db_session = db_session
+
+    async def _persist_structured_goal_plan(self, state: AgentState) -> Optional[Dict[str, Any]]:
+        """Persist or reuse curriculum-aligned StudyPlan/StudyMilestones deterministically."""
+        student_id = state.get("student_id")
+        if not self.db_session or not student_id:
+            return None
+        try:
+            student = (
+                await self.db_session.execute(select(Student).where(Student.id == student_id))
+            ).scalar_one_or_none()
+            if student is None:
+                return None
+
+            parsed = parse_goal_request(state.get("user_message"))
+            goal_title = (
+                state.get("learning_goal")
+                or parsed.get("goal_title")
+                or (f"Master {state['active_topic_name']}" if state.get("active_topic_name") else "Focused Study Plan")
+            )
+            target_days = int(state.get("_goal_target_days") or parsed.get("target_days") or 7)
+            goal_res = await AutonomousGoalService.propose_or_create_goal(
+                self.db_session,
+                student,
+                title=goal_title,
+                target_days=target_days,
+                explicit_topic_id=state.get("active_topic_id"),
+                topic_hint=state.get("active_topic_name") or state.get("user_message"),
+                auto_confirm=bool(state.get("_goal_auto_confirm", False)),
+            )
+            summary = await AutonomousGoalService.build_goal_progress_summary(
+                self.db_session,
+                student_id=student_id,
+                knowledge_profile=state.get("knowledge_profile"),
+            )
+            if summary:
+                state["learning_goal"] = summary.get("title")
+                state["learning_goal_state"] = summary
+                state["learning_objectives"] = [
+                    m.get("topic_title") for m in (summary.get("milestones") or []) if m.get("topic_title")
+                ]
+            if goal_res.get("plan") is not None:
+                record_autonomous_decision(
+                    state,
+                    agent_name="study_planner",
+                    decision="proposed_learning_goal" if goal_res.get("requires_confirmation") else "active_learning_goal",
+                    reason=str(goal_res.get("reason") or "Prepared curriculum-aligned learning milestones"),
+                    evidence=f"milestones={len(goal_res.get('milestones') or [])}",
+                    requires_consent=bool(goal_res.get("requires_confirmation")),
+                )
+            return goal_res
+        except Exception:
+            return None
 
     async def execute(self, state: AgentState) -> AgentState:
         hops = state.get("hop_count", 0) + 1
@@ -111,6 +178,22 @@ class StudyPlanner:
         lang = student_ctx.get("preferred_language") or state.get("preferred_language") or "te-IN"
         system_instruction = build_planner_system_instruction(student_ctx, state)
 
+        goal_creation_res = await self._persist_structured_goal_plan(state)
+        goal_summary = state.get("learning_goal_state")
+        if isinstance(goal_summary, dict) and goal_summary.get("milestones"):
+            ms_lines = "\n".join(
+                f"{m['sequence_order']}. {m['topic_title']} (Target: {m.get('target_completion_date') or 'TBD'})"
+                for m in goal_summary["milestones"]
+            )
+            consent_hint = (
+                "\n\nNote: This proposed learning plan is awaiting student confirmation before activating."
+                if goal_summary.get("awaiting_confirmation")
+                else ""
+            )
+            milestone_block = f"\nVerified Syllabus Milestones ({goal_summary['title']}):\n{ms_lines}{consent_hint}"
+        else:
+            milestone_block = ""
+
         rev_note = ""
         if state.get("is_revision_due"):
             rev_note = f" Spaced repetition revision is currently DUE for: {state.get('active_topic_name', 'current topic')}. Prioritize this topic in the schedule."
@@ -120,7 +203,7 @@ class StudyPlanner:
         prompt = (
             f"Generate a daily study plan for {student_label}.{topic_note} "
             f"Preferred response language: {lang}. "
-            f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}"
+            f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}{milestone_block}"
             + (f"\n{knowledge_signals}" if knowledge_signals else "")
         )
 
@@ -143,18 +226,23 @@ class StudyPlanner:
                     latency_ms=getattr(res, "latency_ms", None),
                     streamed=False,
                 )
-                state["final_response"] = res.content
+                state["final_response"] = (
+                    f"{res.content}{milestone_block}" if milestone_block and goal_summary and goal_summary.get("awaiting_confirmation") else res.content
+                )
                 state["study_plan_output"] = {
                     "tier": tier,
                     "grade": grade,
                     "stream": stream,
-                    "plan_text": res.content,
+                    "plan_text": state["final_response"],
+                    "milestones": (goal_summary or {}).get("milestones", []),
+                    "awaiting_confirmation": bool((goal_summary or {}).get("awaiting_confirmation")),
                 }
                 state["learning_plan"] = {
                     "tier": tier,
                     "grade": grade,
                     "stream": stream,
-                    "plan_summary": res.content,
+                    "plan_summary": state["final_response"],
+                    "milestones": (goal_summary or {}).get("milestones", []),
                 }
                 record_agent_trace(
                     state=state,
@@ -171,18 +259,23 @@ class StudyPlanner:
                     "4. Break (10m): Walk & reset.\n"
                     "5. Block 3 (30m): Flashcards & self-testing."
                 )
+                if milestone_block:
+                    default_plan = f"### 🎯 Learning Goal Plan: {(goal_summary or {}).get('title', 'Study Plan')}\n{milestone_block.strip()}"
                 state["final_response"] = default_plan
                 state["study_plan_output"] = {
                     "tier": tier,
                     "grade": grade,
                     "stream": stream,
                     "plan_text": default_plan,
+                    "milestones": (goal_summary or {}).get("milestones", []),
+                    "awaiting_confirmation": bool((goal_summary or {}).get("awaiting_confirmation")),
                 }
                 state["learning_plan"] = {
                     "tier": tier,
                     "grade": grade,
                     "stream": stream,
                     "plan_summary": default_plan,
+                    "milestones": (goal_summary or {}).get("milestones", []),
                 }
                 record_agent_trace(
                     state=state,
@@ -205,6 +298,25 @@ class StudyPlanner:
                 handoff_reason="Exception caught during study planning",
             )
 
-        if state.get("workflow") not in (WorkflowType.COLLABORATIVE_LEARNING.value, WorkflowType.STUDY_PLANNING_WITH_MENTOR.value):
+        wf = state.get("workflow")
+        if wf == WorkflowType.COLLABORATIVE_LEARNING.value:
+            record_agent_handoff(
+                state,
+                from_agent="study_planner",
+                to_agent="teaching_agent",
+                action="teach_milestone_concept",
+                reason="Study plan milestones established; handing off to TeachingAgent",
+                goal_topic_id=state.get("active_topic_id"),
+            )
+        elif wf == WorkflowType.STUDY_PLANNING_WITH_MENTOR.value:
+            record_agent_handoff(
+                state,
+                from_agent="study_planner",
+                to_agent="student_mentor",
+                action="mentor_study_habits",
+                reason="Study plan created; handing off to StudentMentor for encouragement",
+                goal_topic_id=state.get("active_topic_id"),
+            )
+        else:
             state["is_terminal"] = True
         return state

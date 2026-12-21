@@ -4,6 +4,7 @@ from backend.app.agents.state import (
     AgentState,
     WorkflowType,
     format_compact_knowledge_signals,
+    record_agent_handoff,
     record_agent_trace,
 )
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
@@ -316,11 +317,19 @@ class StudentMentor:
             m_score = round(float(perf.get("new_mastery", 0.5)) * 100)
             status_txt = perf.get("status", "Practicing")
             knowledge_signals = format_compact_knowledge_signals(state)
+            goal_ctx = state.get("learning_goal_state") or {}
+            goal_line = (
+                f"Active Learning Goal: {goal_ctx.get('title')} "
+                f"({goal_ctx.get('completed_milestones', 0)}/{goal_ctx.get('total_milestones', 0)} milestones).\n"
+                if goal_ctx.get("title")
+                else ""
+            )
             prompt = (
                 f"Present a student-friendly learning progress review for {name}, a {tier} grade {grade} student.\n"
                 f"Topic: {state.get('active_topic_name', 'Current Subject')}.\n"
                 f"Current Mastery Score: {m_score}% (Status: {status_txt}).\n"
                 f"Weak concepts: {perf.get('weak_concepts', [])}.\n"
+                f"{goal_line}"
                 f"Language: {lang}.\n"
                 f"{knowledge_signals}"
                 f"{resolved_praise}\n"
@@ -415,4 +424,12 @@ class StudentMentor:
             )
 
         state["is_terminal"] = True
+        record_agent_handoff(
+            state,
+            from_agent="student_mentor",
+            to_agent="end",
+            action="complete_mentorship",
+            reason=f"Mentorship delivered for workflow {wf}",
+            goal_topic_id=state.get("active_topic_id"),
+        )
         return state

@@ -2,11 +2,18 @@ from typing import Optional, Dict, Any, List
 from backend.app.agents.state import (
     AgentState,
     WorkflowType,
+    record_agent_handoff,
     record_agent_trace,
+    record_autonomous_decision,
     should_invoke_teacher_remediation,
 )
 from backend.app.services.adaptive_learning_engine import (
     compute_adaptive_quiz_recommendation,
+)
+from backend.app.services.autonomous_goal_service import (
+    choose_autonomous_next_action,
+    detect_confusion_signal,
+    select_next_teaching_strategy,
 )
 from backend.app.services.knowledge_profile_service import (
     apply_in_turn_evaluation_to_profile,
@@ -166,6 +173,49 @@ class PerformanceAnalyst:
         state["recommended_difficulty"] = rec_diff
         state["weak_concepts"] = weak
         state["performance_analysis"] = analysis
+
+        # Phase E: Self-evaluation & autonomous next-action contract (0 LLM calls)
+        rep_misc_count = max(
+            [int(m.get("occurrence_count", 1) or 1) for m in (state.get("active_misconceptions") or [])] or [0]
+        )
+        self_eval = select_next_teaching_strategy(
+            previous_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
+            confusion_detected=detect_confusion_signal(state.get("user_message")),
+            loop_count=int(state.get("loop_count", 0) or 0),
+            eval_result=eval_result,
+            repeated_misconception_count=rep_misc_count,
+            learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
+        )
+        state["tutor_self_evaluation"] = self_eval
+        state["teaching_strategy"] = self_eval["recommended_strategy"]
+
+        auto_dec = choose_autonomous_next_action(state)
+        record_autonomous_decision(
+            state,
+            agent_name="performance_analyst",
+            decision=auto_dec["decision"],
+            reason=auto_dec["reason"],
+            evidence=auto_dec.get("evidence"),
+            requires_consent=bool(auto_dec.get("requires_consent")),
+        )
+        if wf in (WorkflowType.EVALUATION_WITH_REMEDIATION.value, WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value):
+            next_target = "teaching_agent" if (not is_correct and deeper_needed) else "end"
+        elif wf == WorkflowType.PROGRESS_CHECK.value:
+            next_target = "student_mentor"
+        elif wf == WorkflowType.CONCEPT_REMEDIATION.value:
+            next_target = "teaching_agent"
+        else:
+            next_target = "end"
+        record_agent_handoff(
+            state,
+            from_agent="performance_analyst",
+            to_agent=next_target,
+            action=auto_dec["decision"],
+            reason=auto_dec["reason"],
+            strategy=self_eval["recommended_strategy"],
+            goal_topic_id=state.get("active_topic_id"),
+            requires_consent=bool(auto_dec.get("requires_consent")),
+        )
 
         trace_reason = f"Deterministic mastery update: {current_mastery} -> {new_mastery} ({status})"
         if is_eval_remediation and not is_correct and not deeper_needed:

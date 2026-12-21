@@ -1220,6 +1220,16 @@ async def commit_evaluation_and_memory_atomic(
                                     has_active_misconceptions=has_active_misc,
                                     now=now,
                                 )
+                                from backend.app.services.autonomous_goal_service import (
+                                    AutonomousGoalService,
+                                )
+
+                                await AutonomousGoalService.reconcile_milestone_progress(
+                                    session,
+                                    student_id=student_id,
+                                    evaluated_topic_id=target_topic_id,
+                                    now=now,
+                                )
 
                     return remediation_limit_reached
                 except IntegrityError as integrity_err:
@@ -1534,9 +1544,19 @@ async def _execute_cognitive_turn_scoped(
                 .limit(5)
             )
             turn_rows = (await session.execute(turns_stmt)).scalars().all()
+            prior_teach_turns = 0
             for t in reversed(turn_rows):
                 history.append({"role": "user", "content": t.user_input})
                 history.append({"role": "assistant", "content": t.agent_response})
+                if t.agent_name == "teaching_agent":
+                    prior_teach_turns += 1
+            from backend.app.services.autonomous_goal_service import get_last_teaching_strategy
+
+            previous_voice_strategy = get_last_teaching_strategy(
+                student_id,
+                session_id,
+                prior_teach_turns=prior_teach_turns,
+            )
 
             learner_prefs = await LearnerMemoryService.get_learner_preferences(
                 db=session,
@@ -1589,6 +1609,7 @@ async def _execute_cognitive_turn_scoped(
             "learning_objectives_json": topic.learning_objectives_json if topic else None,
             "user_message": user_message,
             "conversation_history": history,
+            "previous_teaching_strategy": previous_voice_strategy,
             "hop_count": 0,
             "loop_count": remediation_count,
             "maximum_loop_count": 3,
@@ -1886,6 +1907,13 @@ async def _execute_cognitive_turn_scoped(
         )
         token_usage_json_str = json.dumps(recorded_usage_summary, separators=(",", ":"))
 
+        from backend.app.services.autonomous_goal_service import record_last_teaching_strategy
+
+        record_last_teaching_strategy(
+            student_id,
+            session_id,
+            result_state.get("teaching_strategy"),
+        )
         # 4. Cognitive Commit Boundary: Atomic persistence shielded from cancellation
         commit_task = asyncio.create_task(
             commit_cognitive_turn_atomic(

@@ -3137,6 +3137,65 @@ body {
   font-weight: 600;
 }
 
+.companion-goal-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  flex-wrap: wrap;
+  background: #f0f9ff;
+  border: 1px solid #bae6fd;
+  border-radius: 10px;
+  padding: 0.55rem 0.75rem;
+}
+
+.companion-goal-info {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+  font-size: 0.84rem;
+  color: #0c4a6e;
+}
+
+.companion-goal-title {
+  font-weight: 700;
+}
+
+.companion-goal-count {
+  background: #e0f2fe;
+  padding: 0.15rem 0.5rem;
+  border-radius: 999px;
+  font-weight: 600;
+  font-size: 0.78rem;
+}
+
+.companion-goal-next {
+  color: #0369a1;
+  font-weight: 500;
+}
+
+.companion-goal-confirm-btn {
+  background: #0284c7;
+  color: #ffffff;
+  border: none;
+  border-radius: 8px;
+  padding: 0.35rem 0.75rem;
+  font-size: 0.8rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.companion-strategy-pill {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #fcd34d;
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
 @media (max-width: 640px) {
   .companion-composer-row,
   .quiz-quick-reply-form {

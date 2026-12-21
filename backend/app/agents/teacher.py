@@ -12,8 +12,15 @@ from backend.app.agents.state import (
     AgentState,
     format_compact_knowledge_signals,
     format_recent_conversation_context,
+    record_agent_handoff,
     record_agent_trace,
+    record_autonomous_decision,
     resolve_student_tier_profile,
+)
+from backend.app.services.autonomous_goal_service import (
+    build_strategy_directive,
+    detect_confusion_signal,
+    select_next_teaching_strategy,
 )
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
 from backend.app.services.llm_service import (
@@ -300,9 +307,31 @@ class TeachingAgent:
         objectives = state.get("learning_objectives_json")
         objectives_line = f"Verified Learning Objectives: {objectives}.\n" if objectives else ""
 
-        # Determine teaching method & understanding signal
+        # Determine teaching method & self-evaluated adaptive strategy
+        confusion_cue = detect_confusion_signal(state.get("user_message"))
+        active_miscs = state.get("active_misconceptions") or []
+        rep_misc_count = max(
+            [int(m.get("occurrence_count", 1) or 1) for m in active_miscs] or [0]
+        )
+        self_eval = state.get("tutor_self_evaluation")
+        if not isinstance(self_eval, dict):
+            self_eval = select_next_teaching_strategy(
+                previous_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
+                confusion_detected=confusion_cue,
+                loop_count=int(state.get("loop_count", 0) or 0),
+                eval_result=eval_result,
+                repeated_misconception_count=rep_misc_count,
+                learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
+            )
+        selected_strategy = str(self_eval.get("recommended_strategy") or "standard_conceptual")
+        state["tutor_self_evaluation"] = self_eval
+        state["teaching_strategy"] = selected_strategy
+
         if eval_result and not eval_result.get("is_correct", True):
             teaching_method = "remedial"
+            understanding_signal = "confused"
+        elif confusion_cue or self_eval.get("switched"):
+            teaching_method = "remedial" if int(state.get("loop_count", 0) or 0) >= 1 else "standard"
             understanding_signal = "confused"
         elif (state.get("performance_analysis") or {}).get("needs_remediation"):
             teaching_method = "prerequisite_review"
@@ -310,6 +339,16 @@ class TeachingAgent:
         else:
             teaching_method = "standard"
             understanding_signal = "untested"
+
+        if self_eval.get("switched"):
+            record_autonomous_decision(
+                state,
+                agent_name="teaching_agent",
+                decision="switch_teaching_strategy",
+                reason=str(self_eval.get("reason") or f"Switched to {selected_strategy}"),
+                evidence=f"prev={self_eval.get('previous_strategy')},next={selected_strategy}",
+                requires_consent=False,
+            )
 
         state["teaching_method"] = teaching_method
         state["student_understanding_signal"] = understanding_signal
@@ -355,6 +394,15 @@ class TeachingAgent:
             misc_context = f"\nKnown Student Misconceptions on this Topic (proactively address and clarify):\n{misc_bullets}\n"
 
         pref_context = f"\nLearner Preferences:\n- Explanation Depth: {depth}\n- Learning Style: {style}\n"
+        strategy_directive = build_strategy_directive(
+            selected_strategy,
+            include_understanding_check=bool(self_eval.get("include_understanding_check", True)),
+        )
+        rel_mem = state.get("relevant_memory") or {}
+        goal_line = ""
+        if rel_mem.get("active_goal_title"):
+            ms_txt = f" (Milestone: {rel_mem['next_milestone_topic_title']})" if rel_mem.get("next_milestone_topic_title") else ""
+            goal_line = f"\nActive Goal Focus: {rel_mem['active_goal_title']}{ms_txt}\n"
         knowledge_signals = format_compact_knowledge_signals(state)
         kp_context = f"\n{knowledge_signals}" if knowledge_signals else ""
         recent_context = format_recent_conversation_context(state)
@@ -378,12 +426,14 @@ class TeachingAgent:
                 f"Question Asked: {state.get('quiz_question', {}).get('question_text', '')}.\n"
                 f"Student Answered: {state.get('student_answer', '')}.\n"
                 f"Diagnosed Misconception: {eval_result.get('misconception', 'Incorrect calculation')}.\n"
+                f"{goal_line}"
+                f"Pedagogical Adaptation: {strategy_directive}\n"
                 f"{pref_context}"
                 f"{kp_context}"
                 f"{history_block}"
                 f"{image_note}\n"
                 f"Guidelines:\n"
-                f"1. Explain the misconception kindly in {lang}.\n"
+                f"1. Explain the misconception kindly in {lang} using the adapted strategy above.\n"
                 f"2. Present the correct formula in LaTeX ($$...$$).\n"
                 f"3. Provide a step-by-step mathematical/conceptual solution with numerical substitution and units.\n"
                 f"4. Give a quick tip to avoid this error in exams."
@@ -396,6 +446,8 @@ class TeachingAgent:
                 f"{objectives_line}"
                 f"Student Query: {state.get('user_message', 'Explain this topic')}.\n"
                 f"Preferred Language: {lang}.\n"
+                f"{goal_line}"
+                f"Pedagogical Adaptation: {strategy_directive}\n"
                 f"{misc_context}"
                 f"{pref_context}"
                 f"{kp_context}"
@@ -530,4 +582,13 @@ class TeachingAgent:
                 handoff_reason="Exception caught during teaching execution",
             )
 
+        record_agent_handoff(
+            state,
+            from_agent="teaching_agent",
+            to_agent="quiz_agent" if state.get("workflow") in ("EVALUATION_REMEDIATION_AND_QUIZ", "CONCEPT_REMEDIATION") else "end",
+            action="deliver_adapted_explanation",
+            reason=f"Delivered {selected_strategy} instruction ({teaching_method})",
+            strategy=selected_strategy,
+            goal_topic_id=state.get("active_topic_id"),
+        )
         return state

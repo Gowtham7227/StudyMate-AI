@@ -1,6 +1,6 @@
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
+from backend.app.agents.state import AgentState, WorkflowType, record_agent_handoff, record_agent_trace
 from backend.app.schemas.educational_content import ContentBlock
 from backend.app.services.adaptive_learning_engine import (
     compute_adaptive_quiz_recommendation,
@@ -236,6 +236,14 @@ class QuizAgent:
                     agent_name="quiz_agent",
                     outcome="quiz_generated",
                     handoff_reason=f"Generated {target_diff} question for {topic_display} ({adaptive_rec.get('reason_code')})",
+                )
+                record_agent_handoff(
+                    state,
+                    from_agent="quiz_agent",
+                    to_agent="evaluation_agent",
+                    action="await_student_answer",
+                    reason=f"Adaptive {target_diff} question delivered ({adaptive_rec.get('reason_code')})",
+                    goal_topic_id=state.get("active_topic_id"),
                 )
             else:
                 q_data = validate_and_enforce_quiz_metadata(

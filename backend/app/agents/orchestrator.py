@@ -8,13 +8,21 @@ from backend.app.agents.state import (
     WORKFLOW_LLM_BUDGETS,
     MAX_GRAPH_HOPS,
     DEFAULT_MAX_LOOPS,
+    record_agent_handoff,
     record_agent_trace,
+    record_autonomous_decision,
 )
 from backend.app.services.adaptive_learning_engine import (
     AdaptiveLearningEngine,
     has_any_curriculum_topics,
     has_explicit_topic_phrase,
     validate_topic_alignment_or_context,
+)
+from backend.app.services.autonomous_goal_service import (
+    AutonomousGoalService,
+    is_goal_confirmation_message,
+    parse_goal_request,
+    retrieve_relevant_student_memory,
 )
 from backend.app.services.curriculum_resolver import CurriculumTopicResolver
 from backend.app.services.curriculum_service import CurriculumService
@@ -202,6 +210,50 @@ class MasterOrchestrator:
             )
             return state
 
+        # 2.5 Check for explicit student consent confirming a proposed learning goal
+        if is_goal_confirmation_message(msg) and self.db_session and state.get("student_id"):
+            confirmed_plan = await AutonomousGoalService.confirm_goal(
+                self.db_session,
+                student_id=state["student_id"],
+            )
+            if confirmed_plan is not None:
+                await self._hydrate_knowledge_profile(state)
+                await self._hydrate_goal_and_memory(state)
+                goal_summary = state.get("learning_goal_state") or {}
+                next_ms = (goal_summary.get("focus_milestone") or goal_summary.get("next_milestone") or {})
+                next_title = next_ms.get("topic_title") or confirmed_plan.title
+                lang_pref = str((state.get("student_context") or {}).get("preferred_language") or state.get("preferred_language") or "te-IN")
+                if lang_pref.lower().startswith("en"):
+                    confirm_reply = (
+                        f"✅ Learning goal confirmed and activated: **{confirmed_plan.title}**.\n\n"
+                        f"Your first milestone is **{next_title}**. Ask me to explain it or say 'Quiz me on {next_title}' whenever you're ready!"
+                    )
+                else:
+                    confirm_reply = (
+                        f"✅ మీ అభ్యాస లక్ష్యం నిర్ధారించబడింది: **{confirmed_plan.title}**.\n\n"
+                        f"మొదటి మైలురాయి: **{next_title}**. (Confirmed! First milestone: **{next_title}**.)"
+                    )
+                state["workflow"] = WorkflowType.STUDY_PLANNING.value
+                state["learning_goal"] = confirmed_plan.title
+                state["final_response"] = confirm_reply
+                state["visual_content"] = confirm_reply
+                state["is_terminal"] = True
+                record_autonomous_decision(
+                    state,
+                    agent_name="orchestrator",
+                    decision="confirmed_learning_goal",
+                    reason="Student explicitly consented to activate proposed study plan",
+                    evidence=f"plan_id={confirmed_plan.id}",
+                    requires_consent=True,
+                )
+                record_agent_trace(
+                    state=state,
+                    agent_name="orchestrator",
+                    outcome="goal_confirmed",
+                    handoff_reason="Activated proposed learning goal upon explicit student consent",
+                )
+                return state
+
         # 3. Deterministic Intent Classification
         if PROGRESS_REGEX.search(msg_lower) or any(t in msg_lower for t in PROGRESS_TELUGU):
             wf = WorkflowType.PROGRESS_CHECK.value
@@ -211,6 +263,15 @@ class MasterOrchestrator:
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
             if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
                 await self._hydrate_knowledge_profile(state)
+            await self._hydrate_goal_and_memory(state)
+            record_agent_handoff(
+                state,
+                from_agent="orchestrator",
+                to_agent="performance_analyst",
+                action="review_progress",
+                reason="Student requested learning progress review",
+                goal_topic_id=state.get("active_topic_id"),
+            )
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
@@ -225,6 +286,15 @@ class MasterOrchestrator:
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
             if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
                 await self._hydrate_knowledge_profile(state)
+            await self._hydrate_goal_and_memory(state)
+            record_agent_handoff(
+                state,
+                from_agent="orchestrator",
+                to_agent="student_mentor",
+                action="deliver_mentorship",
+                reason="Student requested mentorship and motivation",
+                goal_topic_id=state.get("active_topic_id"),
+            )
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
@@ -233,20 +303,49 @@ class MasterOrchestrator:
             )
             return state
 
-        if STUDY_PLAN_REGEX.search(msg_lower) or any(t in msg_lower for t in STUDY_PLAN_TELUGU):
+        goal_req = parse_goal_request(msg)
+        if goal_req["is_goal_request"] or STUDY_PLAN_REGEX.search(msg_lower) or any(t in msg_lower for t in STUDY_PLAN_TELUGU):
             if any(w in msg_lower for w in ["mentor", "guidance", "advice", "tips", "motivation", "habits", "సలహా", "సూచన", "గైడెన్స్"]):
                 wf = WorkflowType.STUDY_PLANNING_WITH_MENTOR.value
             else:
                 wf = WorkflowType.STUDY_PLANNING.value
+            if goal_req["is_goal_request"]:
+                state["learning_goal"] = goal_req["goal_title"]
+                state["_goal_target_days"] = goal_req["target_days"]
+            if self.db_session and msg and not state.get("active_topic_id"):
+                try:
+                    t_res = await CurriculumTopicResolver.resolve_topic(
+                        session=self.db_session,
+                        query=msg,
+                        student_id=state.get("student_id"),
+                        student_context=state.get("student_context"),
+                    )
+                    if t_res.status == "resolved" and t_res.topic_id:
+                        state["active_topic_id"] = t_res.topic_id
+                        state["active_topic_name"] = t_res.topic_title
+                        state["curriculum_topic_id"] = t_res.topic_id
+                        state["curriculum_topic_title"] = t_res.topic_title
+                except Exception:
+                    pass
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
             if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
                 await self._hydrate_knowledge_profile(state)
+            await self._hydrate_goal_and_memory(state)
+            record_agent_handoff(
+                state,
+                from_agent="orchestrator",
+                to_agent="study_planner",
+                action="decompose_learning_goal" if goal_req["is_goal_request"] else "build_study_plan",
+                reason=f"Routed goal/plan request -> {wf}",
+                goal_topic_id=state.get("active_topic_id"),
+                requires_consent=goal_req["is_goal_request"],
+            )
             record_agent_trace(
                 state=state,
                 agent_name="orchestrator",
                 outcome="routed_to_planner",
-                handoff_reason=f"Student requested study timetable/plan -> {wf}",
+                handoff_reason=f"Student requested study timetable/goal -> {wf}",
             )
             return state
 
@@ -449,6 +548,20 @@ class MasterOrchestrator:
                 state["knowledge_profile"] = hydrated_kp
             state["adaptive_recommendation"] = rec.to_dict()
             state["recommended_difficulty"] = rec.difficulty
+        await self._hydrate_goal_and_memory(state)
+        next_node = (
+            "quiz_agent"
+            if wf == WorkflowType.QUIZ_GENERATION.value
+            else ("study_planner" if wf == WorkflowType.COLLABORATIVE_LEARNING.value else "teaching_agent")
+        )
+        record_agent_handoff(
+            state,
+            from_agent="orchestrator",
+            to_agent=next_node,
+            action=wf.lower(),
+            reason=route_reason,
+            goal_topic_id=state.get("active_topic_id"),
+        )
         record_agent_trace(
             state=state,
             agent_name="orchestrator",
@@ -596,3 +709,32 @@ class MasterOrchestrator:
             logging.getLogger("uvicorn.error").warning(
                 "Knowledge profile hydration skipped cleanly: %s", type(exc).__name__
             )
+
+    async def _hydrate_goal_and_memory(self, state: AgentState) -> None:
+        """
+        Hydrate active StudyPlan/milestone progress and bounded relevant student memory
+        into AgentState without raw PII or extra LLM calls.
+        """
+        student_id = state.get("student_id")
+        goal_summary = state.get("learning_goal_state")
+        if self.db_session and student_id and goal_summary is None:
+            try:
+                goal_summary = await AutonomousGoalService.build_goal_progress_summary(
+                    self.db_session,
+                    student_id=student_id,
+                    knowledge_profile=state.get("knowledge_profile"),
+                )
+                if goal_summary is not None:
+                    state["learning_goal_state"] = goal_summary
+                    if not state.get("learning_goal"):
+                        state["learning_goal"] = goal_summary.get("title")
+            except Exception:
+                goal_summary = None
+
+        state["relevant_memory"] = retrieve_relevant_student_memory(
+            knowledge_profile=state.get("knowledge_profile"),
+            goal_summary=goal_summary,
+            active_misconceptions=state.get("active_misconceptions"),
+            learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
+            previous_teaching_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
+        )

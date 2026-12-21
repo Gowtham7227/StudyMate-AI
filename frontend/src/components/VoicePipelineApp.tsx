@@ -15,6 +15,7 @@ import {
   transcribeAudio,
   executeTutorTurn,
   getTutorCompanionBrief,
+  confirmLearningGoal,
   registerStudent,
   logoutStudent,
   refreshTokens,
@@ -95,6 +96,7 @@ export const VoicePipelineApp: React.FC = () => {
     previewUrl: string;
   } | null>(null);
   const [liveVoiceMode, setLiveVoiceMode] = useState<boolean>(false);
+  const [confirmingGoal, setConfirmingGoal] = useState<boolean>(false);
   const [isTeluguUi, setIsTeluguUi] = useState<boolean>(() =>
     Boolean(student.preferredLanguage && student.preferredLanguage.toLowerCase().startsWith('te'))
   );
@@ -298,6 +300,12 @@ export const VoicePipelineApp: React.FC = () => {
       setComposerText('');
       setActiveAudioId(null);
       setCurrentStep('completed');
+
+      if (response.companion_context?.active_goal && isAuthenticated && authToken) {
+        getTutorCompanionBrief({ token: authToken, csrfToken }, effTopicId || undefined)
+          .then((brief) => setCompanionBrief(brief))
+          .catch(() => {});
+      }
     } catch (err: any) {
       setPipelineError(err.message || 'Tutor agent turn execution failed.');
       setCurrentStep(opts?.returnToStepOnError || 'record');
@@ -368,6 +376,27 @@ export const VoicePipelineApp: React.FC = () => {
       preserveAudioId: false,
       returnToStepOnError: 'record',
     });
+  };
+
+  const handleConfirmGoal = async (planId: string) => {
+    if (confirmingGoal || !isAuthenticated) return;
+    setConfirmingGoal(true);
+    setPipelineError(null);
+    try {
+      const res = await confirmLearningGoal(planId, { token: authToken, csrfToken });
+      setCompanionBrief((prev) =>
+        prev
+          ? {
+              ...prev,
+              active_goal: res.active_goal,
+            }
+          : prev
+      );
+    } catch (err: any) {
+      setPipelineError(err.message || 'Unable to confirm learning goal.');
+    } finally {
+      setConfirmingGoal(false);
+    }
   };
 
   const handleStartNewTurn = () => {
@@ -637,6 +666,8 @@ export const VoicePipelineApp: React.FC = () => {
             isAuthenticated={isAuthenticated}
             activeTopicTitle={activeTopicTitle}
             onSelectSuggestion={handleSelectSuggestion}
+            onConfirmGoal={handleConfirmGoal}
+            isConfirmingGoal={confirmingGoal}
           />
 
           {/* Previous Conversational History Stream (never duplicates active turn's tutor canvas) */}

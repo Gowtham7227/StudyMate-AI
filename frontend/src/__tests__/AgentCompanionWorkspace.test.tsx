@@ -199,4 +199,112 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(screen.getByTestId('companion-text-input')).toBeInTheDocument();
     });
   });
+
+  it('displays proposed autonomous goal confirmation, confirms with explicit consent, and shows adapted teaching strategy pill', async () => {
+    const token = makeValidJwt('std_e_goal');
+    localStorage.setItem('tutor_access_token', token);
+    localStorage.setItem('tutor_csrf_token', 'csrf_e_1');
+    localStorage.setItem(
+      'tutor_student_profile',
+      JSON.stringify({
+        id: 'std_e_goal',
+        nickname: 'Divya',
+        educationLevel: 'school',
+        gradeOrYear: 10,
+        preferredLanguage: 'en-IN',
+      })
+    );
+
+    vi.spyOn(api, 'getTutorCompanionBrief').mockResolvedValueOnce({
+      student_id: 'std_e_goal',
+      student_nickname: 'Divya',
+      preferred_language: 'en-IN',
+      greeting: 'Hi Divya! Your goal proposal is ready.',
+      proactive_action: { action_type: 'adaptive_progression' },
+      active_goal: {
+        plan_id: 'plan_e_1',
+        title: 'Master Quadratic Equations',
+        status: 'paused',
+        awaiting_confirmation: true,
+        completed_milestones: 0,
+        total_milestones: 3,
+        focus_milestone: {
+          milestone_id: 'ms_1',
+          sequence_order: 1,
+          topic_id: 'top_math_10_quad',
+          topic_title: 'Quadratic Equations',
+          is_completed: false,
+        },
+      },
+      suggested_prompts: [],
+    });
+
+    const confirmSpy = vi.spyOn(api, 'confirmLearningGoal').mockResolvedValueOnce({
+      status: 'confirmed',
+      active_goal: {
+        plan_id: 'plan_e_1',
+        title: 'Master Quadratic Equations',
+        status: 'active',
+        awaiting_confirmation: false,
+        completed_milestones: 0,
+        total_milestones: 3,
+        focus_milestone: {
+          milestone_id: 'ms_1',
+          sequence_order: 1,
+          topic_id: 'top_math_10_quad',
+          topic_title: 'Quadratic Equations',
+          is_completed: false,
+        },
+      },
+    });
+
+    vi.spyOn(api, 'executeTutorTurn').mockResolvedValueOnce({
+      session_id: 'sess_e_1',
+      turn_id: 'turn_e_2',
+      workflow: 'DIRECT_TEACHING',
+      active_agent: 'teaching_agent',
+      response_text: 'Let us understand it through a real-world analogy!',
+      active_topic_id: 'top_math_10_quad',
+      active_topic_name: 'Quadratic Equations',
+      companion_context: {
+        ui_mode: 'explanation',
+        teaching_strategy: 'analogical_realworld',
+        strategy_adapted: true,
+        active_goal: {
+          plan_id: 'plan_e_1',
+          title: 'Master Quadratic Equations',
+          status: 'active',
+          awaiting_confirmation: false,
+          completed_milestones: 0,
+          total_milestones: 3,
+        },
+        proactive_followup: 'Try a quick check?',
+        suggested_actions: [],
+      },
+    });
+
+    render(<VoicePipelineApp />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('companion-goal-strip')).toBeInTheDocument();
+      expect(screen.getByTestId('companion-goal-progress')).toHaveTextContent('0/3 milestones');
+      expect(screen.getByTestId('confirm-goal-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('confirm-goal-btn'));
+    await waitFor(() => {
+      expect(confirmSpy).toHaveBeenCalledWith('plan_e_1', expect.objectContaining({ token }));
+      expect(screen.queryByTestId('confirm-goal-btn')).not.toBeInTheDocument();
+    });
+
+    fireEvent.change(screen.getByTestId('companion-text-input'), {
+      target: { value: 'I am still confused about Quadratic Equations' },
+    });
+    fireEvent.click(screen.getByTestId('companion-text-send-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('strategy-adapted-pill')).toHaveTextContent(/Adapted Teaching Strategy/i);
+      expect(screen.getByTestId('turn-goal-pill')).toHaveTextContent('0/3');
+    });
+  });
 });

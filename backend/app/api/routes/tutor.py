@@ -20,6 +20,11 @@ from backend.app.db.models.quiz import Quiz, QuizQuestion, StudentAnswer, Evalua
 from backend.app.agents.graph import create_agent_graph
 from backend.app.agents.state import AgentState, WorkflowType
 import json
+from backend.app.services.autonomous_goal_service import (
+    AutonomousGoalService,
+    get_last_teaching_strategy,
+    record_last_teaching_strategy,
+)
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.learner_memory_service import LearnerMemoryService
 from backend.app.services.proactive_tutor_service import (
@@ -184,6 +189,97 @@ class TutorTurnResponse(BaseModel):
     companion_context: Optional[Dict[str, Any]] = None
 
 
+class TutorGoalCreateRequest(BaseModel):
+    title: str = Field(..., min_length=2, max_length=120)
+    target_days: int = Field(default=7, ge=1, le=90)
+    topic_id: Optional[str] = None
+    confirm: bool = False
+
+
+@router.get("/goals")
+async def get_student_learning_goals(
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return the authenticated student's verified learning goal and curriculum milestones."""
+    summary = await AutonomousGoalService.build_goal_progress_summary(
+        session=db,
+        student_id=current_student.id,
+    )
+    return {"active_goal": summary}
+
+
+@router.post("/goals")
+async def create_or_propose_learning_goal(
+    req: TutorGoalCreateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Create or idempotently reuse a curriculum-aligned StudyPlan + StudyMilestones.
+    Preserves explicit student consent: proposed plans stay awaiting confirmation until confirmed.
+    """
+    if req.topic_id:
+        aligned = await CurriculumService.validate_topic_alignment(
+            db, current_student.id, req.topic_id
+        )
+        if not aligned:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Requested topic is outside your enrolled grade or stream.",
+            )
+    goal_res = await AutonomousGoalService.propose_or_create_goal(
+        db,
+        current_student,
+        title=req.title,
+        target_days=req.target_days,
+        explicit_topic_id=req.topic_id,
+        auto_confirm=bool(req.confirm),
+    )
+    if goal_res.get("plan") is None:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=goal_res.get("reason") or "Unable to map learning goal to curriculum.",
+        )
+    summary = await AutonomousGoalService.build_goal_progress_summary(
+        session=db,
+        student_id=current_student.id,
+    )
+    await db.commit()
+    return {
+        "created": bool(goal_res.get("created")),
+        "idempotent_reuse": bool(goal_res.get("idempotent_reuse")),
+        "requires_confirmation": bool(goal_res.get("requires_confirmation")),
+        "consent_status": goal_res.get("consent_status"),
+        "active_goal": summary,
+    }
+
+
+@router.post("/goals/{plan_id}/confirm")
+async def confirm_learning_goal(
+    plan_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Activate a proposed learning goal strictly for the authenticated student."""
+    plan = await AutonomousGoalService.confirm_goal(
+        db,
+        student_id=current_student.id,
+        plan_id=plan_id,
+    )
+    if plan is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Learning goal not found.",
+        )
+    summary = await AutonomousGoalService.build_goal_progress_summary(
+        session=db,
+        student_id=current_student.id,
+    )
+    await db.commit()
+    return {"status": "confirmed", "active_goal": summary}
+
+
 @router.get("/companion-brief")
 async def get_tutor_companion_brief(
     active_topic_id: Optional[str] = None,
@@ -331,9 +427,17 @@ async def execute_tutor_turn(
     )
     turn_rows = (await db.execute(turns_stmt)).scalars().all()
     history = []
+    prior_teach_turns = 0
     for t in reversed(turn_rows):
         history.append({"role": "user", "content": t.user_input})
         history.append({"role": "assistant", "content": t.agent_response})
+        if t.agent_name == "teaching_agent":
+            prior_teach_turns += 1
+    previous_strategy = get_last_teaching_strategy(
+        current_student.id,
+        session.id,
+        prior_teach_turns=prior_teach_turns,
+    )
 
     # 4. Check for pending active quiz question for this session and student
     pending_row = None
@@ -501,6 +605,7 @@ async def execute_tutor_turn(
         "user_message": req.user_message,
         "conversation_history": history,
         "image_attachment": decoded_image,
+        "previous_teaching_strategy": previous_strategy,
         "hop_count": 0,
         "loop_count": session.remediation_count,
         "maximum_loop_count": 3,
@@ -707,8 +812,13 @@ async def execute_tutor_turn(
                         if audio_url is None:
                             audio_url = sec_response.audio_url
 
-        # 7. Persist ConversationTurn
+        # 7. Persist ConversationTurn (keeping latency_breakdown_json strictly for latency metrics)
         turn_id = f"turn_{uuid.uuid4().hex[:12]}"
+        record_last_teaching_strategy(
+            current_student.id,
+            session.id,
+            result_state.get("teaching_strategy"),
+        )
         turn = ConversationTurn(
             id=turn_id,
             session_id=session.id,
@@ -906,6 +1016,19 @@ async def execute_tutor_turn(
                     has_active_misconceptions=has_active_misc,
                     now=now,
                 )
+                await AutonomousGoalService.reconcile_milestone_progress(
+                    db,
+                    student_id=current_student.id,
+                    evaluated_topic_id=target_topic_id,
+                    now=now,
+                )
+                refreshed_goal = await AutonomousGoalService.build_goal_progress_summary(
+                    db,
+                    student_id=current_student.id,
+                    now=now,
+                )
+                if refreshed_goal is not None:
+                    result_state["learning_goal_state"] = refreshed_goal
 
         commit_attempted = True
         await safe_commit_audio_artifacts_batch(

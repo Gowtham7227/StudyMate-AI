@@ -19,6 +19,7 @@ from backend.app.db.models.quiz import Quiz, QuizQuestion
 from backend.app.db.models.student import Student
 from backend.app.db.models.study_plan import StudyMilestone, StudyPlan
 from backend.app.services.adaptive_learning_engine import AdaptiveLearningEngine
+from backend.app.services.autonomous_goal_service import AutonomousGoalService
 from backend.app.services.knowledge_profile_service import KnowledgeProfileService
 from backend.app.services.learner_memory_service import LearnerMemoryService
 
@@ -104,26 +105,40 @@ async def build_companion_brief(
         now=ref_now,
     )
 
-    # 4. Upcoming uncompleted study milestone (student-scoped)
-    milestone_stmt = (
-        select(StudyMilestone, StudyPlan)
-        .join(StudyPlan, StudyMilestone.plan_id == StudyPlan.id)
-        .where(
-            StudyPlan.student_id == student.id,
-            StudyMilestone.student_id == student.id,
-            StudyMilestone.is_completed == 0,
-        )
-        .order_by(StudyMilestone.sequence_order.asc())
-        .limit(1)
+    # 4. Active / proposed Autonomous Learning Goal & Upcoming Milestone (student-scoped)
+    goal_summary = await AutonomousGoalService.build_goal_progress_summary(
+        session=session,
+        student_id=student.id,
+        knowledge_profile=kp,
+        now=ref_now,
     )
-    ms_row = (await session.execute(milestone_stmt)).first()
     next_milestone = None
-    if ms_row is not None:
-        ms_obj, _plan_obj = ms_row
+    if goal_summary and (goal_summary.get("focus_milestone") or goal_summary.get("next_milestone")):
+        fm = goal_summary.get("focus_milestone") or goal_summary.get("next_milestone")
         next_milestone = {
-            "topic_id": ms_obj.topic_id,
-            "scheduled_date": ms_obj.target_completion_date.isoformat() if ms_obj.target_completion_date else None,
+            "topic_id": fm.get("topic_id"),
+            "topic_title": fm.get("topic_title"),
+            "scheduled_date": fm.get("target_completion_date"),
         }
+    else:
+        milestone_stmt = (
+            select(StudyMilestone, StudyPlan)
+            .join(StudyPlan, StudyMilestone.plan_id == StudyPlan.id)
+            .where(
+                StudyPlan.student_id == student.id,
+                StudyMilestone.student_id == student.id,
+                StudyMilestone.is_completed == 0,
+            )
+            .order_by(StudyMilestone.sequence_order.asc())
+            .limit(1)
+        )
+        ms_row = (await session.execute(milestone_stmt)).first()
+        if ms_row is not None:
+            ms_obj, _plan_obj = ms_row
+            next_milestone = {
+                "topic_id": ms_obj.topic_id,
+                "scheduled_date": ms_obj.target_completion_date.isoformat() if ms_obj.target_completion_date else None,
+            }
 
     # 5. Compose proactive next-action decision and friendly bilingual greeting
     totals = kp.get("totals") or {}
@@ -249,6 +264,7 @@ async def build_companion_brief(
         "pending_activity": pending_activity,
         "adaptive_recommendation": safe_rec,
         "next_milestone": next_milestone,
+        "active_goal": goal_summary,
         "knowledge_totals": {
             "topics_started": topics_started,
             "topics_strong": int(totals.get("topics_strong") or 0),
@@ -391,6 +407,25 @@ def build_turn_companion_context(
                 }
             )
 
+    raw_goal = result_state.get("learning_goal_state")
+    safe_goal = None
+    if isinstance(raw_goal, dict) and raw_goal.get("plan_id"):
+        focus_ms = raw_goal.get("focus_milestone") or raw_goal.get("next_milestone")
+        safe_goal = {
+            "plan_id": raw_goal.get("plan_id"),
+            "title": raw_goal.get("title"),
+            "status": raw_goal.get("status"),
+            "awaiting_confirmation": bool(raw_goal.get("awaiting_confirmation")),
+            "completed_milestones": int(raw_goal.get("completed_milestones") or 0),
+            "total_milestones": int(raw_goal.get("total_milestones") or 0),
+            "next_action": raw_goal.get("next_action"),
+            "focus_topic_id": focus_ms.get("topic_id") if isinstance(focus_ms, dict) else None,
+            "focus_topic_title": focus_ms.get("topic_title") if isinstance(focus_ms, dict) else None,
+        }
+
+    self_eval = result_state.get("tutor_self_evaluation")
+    strategy_adapted = bool(isinstance(self_eval, dict) and self_eval.get("switched"))
+
     return {
         "ui_mode": ui_mode,
         "active_topic_id": topic_id,
@@ -398,5 +433,8 @@ def build_turn_companion_context(
         "has_image_attachment": has_image_attachment,
         "proactive_followup": proactive_followup,
         "adaptive_recommendation": safe_rec,
+        "active_goal": safe_goal,
+        "teaching_strategy": result_state.get("teaching_strategy"),
+        "strategy_adapted": strategy_adapted,
         "suggested_actions": suggested_actions[:3],
     }

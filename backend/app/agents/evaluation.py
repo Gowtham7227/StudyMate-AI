@@ -345,6 +345,16 @@ class EvaluationAgent:
                     outcome="evaluated",
                     handoff_reason=f"Evaluation complete (score: {eval_data['score']}, correct: {eval_data['is_correct']})",
                 )
+                from backend.app.agents.state import record_agent_handoff
+
+                record_agent_handoff(
+                    state,
+                    from_agent="evaluation_agent",
+                    to_agent="performance_analyst",
+                    action="evaluate_and_observe",
+                    reason=f"Observation ready (is_correct={eval_data['is_correct']}, score={eval_data['score']})",
+                    goal_topic_id=state.get("active_topic_id"),
+                )
             else:
                 if PROMPT_INJECTION_REGEX.search(student_ans):
                     is_match = False

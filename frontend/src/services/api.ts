@@ -95,6 +95,37 @@ export interface CompanionSuggestedAction {
   topic_id?: string;
 }
 
+export interface LearningGoalMilestone {
+  milestone_id: string;
+  sequence_order: number;
+  topic_id: string;
+  topic_title: string;
+  target_completion_date?: string | null;
+  is_completed: boolean;
+  mastery_status?: string;
+  calibrated_mastery?: number | null;
+  evidence_confidence?: number;
+  needs_revision?: boolean;
+  active_misconception_count?: number;
+}
+
+export interface LearningGoalSummary {
+  plan_id: string;
+  subject_id?: string | null;
+  title: string;
+  status: 'active' | 'paused' | 'completed' | string;
+  awaiting_confirmation?: boolean;
+  completed_milestones: number;
+  total_milestones: number;
+  completion_ratio?: number;
+  next_action?: string;
+  focus_topic_id?: string | null;
+  focus_topic_title?: string | null;
+  focus_milestone?: LearningGoalMilestone | null;
+  next_milestone?: LearningGoalMilestone | null;
+  milestones?: LearningGoalMilestone[];
+}
+
 export interface CompanionTurnContext {
   ui_mode: 'explanation' | 'quiz' | 'evaluation' | 'remediation' | 'revision' | 'planning' | 'mentorship' | string;
   active_topic_id?: string | null;
@@ -102,6 +133,9 @@ export interface CompanionTurnContext {
   has_image_attachment?: boolean;
   proactive_followup?: string | null;
   adaptive_recommendation?: AdaptiveQuizRecommendation | null;
+  active_goal?: LearningGoalSummary | null;
+  teaching_strategy?: string | null;
+  strategy_adapted?: boolean;
   suggested_actions?: CompanionSuggestedAction[];
 }
 
@@ -131,6 +165,7 @@ export interface CompanionBriefResponse {
     topic_id: string;
     scheduled_date?: string | null;
   } | null;
+  active_goal?: LearningGoalSummary | null;
   knowledge_totals?: {
     topics_started: number;
     topics_strong: number;
@@ -1189,6 +1224,72 @@ export async function getTutorCompanionBrief(
     throw new ApiError(response.status, detail);
   }
 
+  return response.json();
+}
+
+export async function getLearningGoals(
+  auth?: StudentAuthContext
+): Promise<{ active_goal: LearningGoalSummary | null }> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/goals`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function createOrProposeLearningGoal(
+  payload: { title: string; target_days?: number; topic_id?: string | null; confirm?: boolean },
+  auth?: StudentAuthContext
+): Promise<{
+  created: boolean;
+  idempotent_reuse: boolean;
+  requires_confirmation: boolean;
+  consent_status: string;
+  active_goal: LearningGoalSummary | null;
+}> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/goals`, {
+    method: 'POST',
+    auth,
+    body: JSON.stringify(payload),
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function confirmLearningGoal(
+  planId: string,
+  auth?: StudentAuthContext
+): Promise<{ status: string; active_goal: LearningGoalSummary | null }> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/goals/${encodeURIComponent(planId)}/confirm`, {
+    method: 'POST',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
   return response.json();
 }
 

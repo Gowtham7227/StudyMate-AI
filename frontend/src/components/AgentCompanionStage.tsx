@@ -22,6 +22,8 @@ interface ProactiveTutorHeroProps {
   isAuthenticated: boolean;
   activeTopicTitle: string | null;
   onSelectSuggestion: (action: CompanionSuggestedAction) => void;
+  onConfirmGoal?: (planId: string) => void;
+  isConfirmingGoal?: boolean;
 }
 
 export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
@@ -31,6 +33,8 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
   isAuthenticated,
   activeTopicTitle,
   onSelectSuggestion,
+  onConfirmGoal,
+  isConfirmingGoal = false,
 }) => {
   const fallbackGreeting = isTeluguUi
     ? `నమస్కారం ${studentName}! నేను మీ వ్యక్తిగత AI గురువును. మైక్‌తో మాట్లాడండి, ప్రశ్న టైప్ చేయండి లేదా పాఠ్యపుస్తకం ఫోటో అప్‌లోడ్ చేయండి.`
@@ -99,6 +103,44 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
           <p className="companion-greeting-text">{greetingText}</p>
         </div>
       </div>
+
+      {brief?.active_goal && (
+        <div className="companion-goal-strip" data-testid="companion-goal-strip">
+          <div className="companion-goal-info">
+            <span className="companion-goal-title">
+              🎯 {brief.active_goal.title}
+            </span>
+            <span className="companion-goal-count" data-testid="companion-goal-progress">
+              {isTeluguUi
+                ? `${brief.active_goal.completed_milestones}/${brief.active_goal.total_milestones} మైలురాళ్ళు`
+                : `${brief.active_goal.completed_milestones}/${brief.active_goal.total_milestones} milestones`}
+            </span>
+            {(brief.active_goal.focus_milestone?.topic_title || brief.active_goal.next_milestone?.topic_title) && (
+              <span className="companion-goal-next">
+                • {isTeluguUi ? 'తదుపరి:' : 'Next:'}{' '}
+                {brief.active_goal.focus_milestone?.topic_title || brief.active_goal.next_milestone?.topic_title}
+              </span>
+            )}
+          </div>
+          {brief.active_goal.awaiting_confirmation && onConfirmGoal && (
+            <button
+              type="button"
+              className="companion-goal-confirm-btn"
+              data-testid="confirm-goal-btn"
+              disabled={isConfirmingGoal}
+              onClick={() => onConfirmGoal(brief.active_goal!.plan_id)}
+            >
+              {isConfirmingGoal
+                ? isTeluguUi
+                  ? 'నిర్ధారిస్తోంది...'
+                  : 'Confirming...'
+                : isTeluguUi
+                ? '✓ ప్లాన్ ప్రారంభించు'
+                : '✓ Confirm Plan'}
+            </button>
+          )}
+        </div>
+      )}
 
       {brief?.pending_activity?.question_preview && (
         <div className="companion-pending-preview">
@@ -181,6 +223,23 @@ export const ContextualLearningBar: React.FC<ContextualLearningBarProps> = ({
           <span className="companion-diff-note" data-testid="turn-adaptive-note">
             {isTeluguUi ? 'సూచించిన క్లిష్టత:' : 'Recommended difficulty:'}{' '}
             <strong>{ctx.adaptive_recommendation.difficulty}</strong>
+          </span>
+        )}
+        {ctx?.strategy_adapted && (
+          <span className="companion-strategy-pill" data-testid="strategy-adapted-pill">
+            {isTeluguUi ? '🔄 కొత్త వివరణ విధానం' : '🔄 Adapted Teaching Strategy'}
+          </span>
+        )}
+        {ctx?.active_goal && (
+          <span className="companion-diff-note" data-testid="turn-goal-pill">
+            🎯 {ctx.active_goal.completed_milestones}/{ctx.active_goal.total_milestones}{' '}
+            {ctx.active_goal.awaiting_confirmation
+              ? isTeluguUi
+                ? '(నిర్ధారణ అవసరం)'
+                : '(Awaiting Confirmation)'
+              : isTeluguUi
+              ? 'మైలురాళ్ళు'
+              : 'milestones'}
           </span>
         )}
       </div>

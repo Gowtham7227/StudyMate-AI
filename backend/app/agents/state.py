@@ -78,11 +78,13 @@ class AgentState(TypedDict, total=False):
     # 3. Learning Plan & Milestones
     # -------------------------------------------------------------------------
     learning_goal: Optional[str]
+    learning_goal_state: Optional[Dict[str, Any]]
     learning_plan: Optional[Dict[str, Any]]
     learning_objectives: Optional[List[str]]
     current_learning_step: int
     completed_steps: List[str]
     study_plan_output: Optional[Dict[str, Any]]  # Preserved
+    relevant_memory: Optional[Dict[str, Any]]
 
     # -------------------------------------------------------------------------
     # 4. Teaching & Pedagogy
@@ -91,6 +93,9 @@ class AgentState(TypedDict, total=False):
     explanation_language: Optional[str]
     examples: Optional[List[str]]
     teaching_method: Optional[str]  # "standard", "remedial", "prerequisite_review", "socratic"
+    teaching_strategy: Optional[str]
+    previous_teaching_strategy: Optional[str]
+    tutor_self_evaluation: Optional[Dict[str, Any]]
     student_understanding_signal: Optional[str]  # "understood", "confused", "needs_practice", "untested"
 
     # -------------------------------------------------------------------------
@@ -133,6 +138,8 @@ class AgentState(TypedDict, total=False):
     current_agent: str
     next_agent: Optional[str]
     agent_execution_history: List[Dict[str, Any]]
+    agent_handoffs: List[Dict[str, Any]]
+    autonomous_decisions: List[Dict[str, Any]]
     handoff_reason: Optional[str]
     correlation_id: Optional[str]
     trace_id: Optional[str]
@@ -191,6 +198,71 @@ def record_agent_trace(
         "error": redact_sensitive_text(error) if error else None,
     }
     state["agent_execution_history"].append(trace_entry)
+
+
+def record_agent_handoff(
+    state: AgentState,
+    *,
+    from_agent: str,
+    to_agent: str,
+    action: str,
+    reason: str,
+    strategy: Optional[str] = None,
+    goal_topic_id: Optional[str] = None,
+    requires_consent: bool = False,
+) -> Dict[str, Any]:
+    """
+    Record an explicit, bounded, privacy-safe multi-agent handoff contract in state.
+    Never stores raw student answers, prompts, or secrets.
+    """
+    if "agent_handoffs" not in state or state["agent_handoffs"] is None:
+        state["agent_handoffs"] = []
+
+    contract = {
+        "hop": int(state.get("hop_count", 0) or 0),
+        "from_agent": from_agent,
+        "to_agent": to_agent,
+        "action": action,
+        "reason": str(reason)[:200],
+        "strategy": strategy,
+        "goal_topic_id": goal_topic_id,
+        "requires_consent": bool(requires_consent),
+        "budget_remaining": max(
+            0, int(state.get("max_llm_budget", 1) or 1) - int(state.get("llm_call_count", 0) or 0)
+        ),
+    }
+    # Bound list length strictly to MAX_GRAPH_HOPS + 2
+    state["agent_handoffs"].append(contract)
+    if len(state["agent_handoffs"]) > MAX_GRAPH_HOPS + 2:
+        state["agent_handoffs"] = state["agent_handoffs"][-(MAX_GRAPH_HOPS + 2):]
+    return contract
+
+
+def record_autonomous_decision(
+    state: AgentState,
+    *,
+    agent_name: str,
+    decision: str,
+    reason: str,
+    evidence: Optional[str] = None,
+    requires_consent: bool = False,
+) -> Dict[str, Any]:
+    """Append an auditable, bounded autonomous decision trace without storing PII."""
+    if "autonomous_decisions" not in state or state["autonomous_decisions"] is None:
+        state["autonomous_decisions"] = []
+
+    entry = {
+        "agent": agent_name,
+        "hop": int(state.get("hop_count", 0) or 0),
+        "decision": decision,
+        "reason": str(reason)[:200],
+        "evidence": str(evidence)[:120] if evidence else None,
+        "requires_consent": bool(requires_consent),
+    }
+    state["autonomous_decisions"].append(entry)
+    if len(state["autonomous_decisions"]) > 10:
+        state["autonomous_decisions"] = state["autonomous_decisions"][-10:]
+    return entry
 
 
 _EXPLICIT_EXPLAIN_RE = re.compile(
