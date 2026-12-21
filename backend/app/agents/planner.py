@@ -90,57 +90,93 @@ class StudyPlanner:
         self.llm_service = llm_service
         self.db_session = db_session
 
-    async def _persist_structured_goal_plan(self, state: AgentState) -> Optional[Dict[str, Any]]:
-        """Persist or reuse curriculum-aligned StudyPlan/StudyMilestones deterministically."""
+    async def _build_structured_goal_preview(self, state: AgentState) -> None:
+        """
+        Read-only curriculum alignment & milestone preview inside StudyPlanner.
+        Never mutates or flushes db_session during graph execution, avoiding SQLite write-lock
+        contention across concurrent async sessions; routes persist proposals at commit time.
+        """
         student_id = state.get("student_id")
         if not self.db_session or not student_id:
-            return None
+            return
         try:
+            from datetime import datetime, timedelta, timezone
+            from sqlalchemy import desc
+            from backend.app.db.models.study_plan import StudyPlan
+
             student = (
                 await self.db_session.execute(select(Student).where(Student.id == student_id))
             ).scalar_one_or_none()
             if student is None:
-                return None
+                return
 
             parsed = parse_goal_request(state.get("user_message"))
+            is_explicit_goal = bool(parsed.get("is_goal_request") or state.get("learning_goal"))
             goal_title = (
                 state.get("learning_goal")
                 or parsed.get("goal_title")
                 or (f"Master {state['active_topic_name']}" if state.get("active_topic_name") else "Focused Study Plan")
             )
             target_days = int(state.get("_goal_target_days") or parsed.get("target_days") or 7)
-            goal_res = await AutonomousGoalService.propose_or_create_goal(
+            subject, topics = await AutonomousGoalService._find_aligned_topics_for_goal(
                 self.db_session,
                 student,
-                title=goal_title,
-                target_days=target_days,
                 explicit_topic_id=state.get("active_topic_id"),
-                topic_hint=state.get("active_topic_name") or state.get("user_message"),
-                auto_confirm=bool(state.get("_goal_auto_confirm", False)),
+                topic_hint=state.get("active_topic_name") or state.get("user_message") or goal_title,
             )
-            summary = await AutonomousGoalService.build_goal_progress_summary(
-                self.db_session,
-                student_id=student_id,
-                knowledge_profile=state.get("knowledge_profile"),
-            )
-            if summary:
-                state["learning_goal"] = summary.get("title")
-                state["learning_goal_state"] = summary
-                state["learning_objectives"] = [
-                    m.get("topic_title") for m in (summary.get("milestones") or []) if m.get("topic_title")
-                ]
-            if goal_res.get("plan") is not None:
+            if not subject or not topics:
+                return
+
+            ref_now = datetime.now(timezone.utc)
+            bounded_days = max(1, min(90, target_days))
+            milestones_preview: List[Dict[str, Any]] = []
+            total_m = len(topics)
+            for idx, t in enumerate(topics, start=1):
+                day_offset = max(1, round((bounded_days * idx) / total_m))
+                milestones_preview.append(
+                    {
+                        "sequence_order": idx,
+                        "topic_id": t.id,
+                        "topic_title": t.chapter_title,
+                        "target_completion_date": (ref_now + timedelta(days=day_offset)).date().isoformat(),
+                        "is_completed": False,
+                    }
+                )
+
+            existing_summary = state.get("learning_goal_state")
+            if is_explicit_goal:
+                state["learning_goal"] = goal_title
+                state["learning_objectives"] = [m["topic_title"] for m in milestones_preview]
+                state["_pending_goal_proposal"] = {
+                    "title": goal_title,
+                    "target_days": bounded_days,
+                    "explicit_topic_id": state.get("active_topic_id"),
+                    "topic_hint": state.get("active_topic_name") or state.get("user_message"),
+                    "auto_confirm": bool(state.get("_goal_auto_confirm", False)),
+                }
+                if not isinstance(existing_summary, dict):
+                    state["learning_goal_state"] = {
+                        "plan_id": "proposed",
+                        "subject_id": subject.id,
+                        "title": goal_title,
+                        "status": "paused",
+                        "awaiting_confirmation": True,
+                        "completed_milestones": 0,
+                        "total_milestones": len(milestones_preview),
+                        "milestones": milestones_preview,
+                    }
                 record_autonomous_decision(
                     state,
                     agent_name="study_planner",
-                    decision="proposed_learning_goal" if goal_res.get("requires_confirmation") else "active_learning_goal",
-                    reason=str(goal_res.get("reason") or "Prepared curriculum-aligned learning milestones"),
-                    evidence=f"milestones={len(goal_res.get('milestones') or [])}",
-                    requires_consent=bool(goal_res.get("requires_confirmation")),
+                    decision="proposed_learning_goal",
+                    reason="Prepared curriculum-aligned learning milestones awaiting student confirmation",
+                    evidence=f"milestones={len(milestones_preview)}",
+                    requires_consent=True,
                 )
-            return goal_res
+            elif not isinstance(existing_summary, dict):
+                state["learning_objectives"] = [m["topic_title"] for m in milestones_preview]
         except Exception:
-            return None
+            return
 
     async def execute(self, state: AgentState) -> AgentState:
         hops = state.get("hop_count", 0) + 1
@@ -178,9 +214,13 @@ class StudyPlanner:
         lang = student_ctx.get("preferred_language") or state.get("preferred_language") or "te-IN"
         system_instruction = build_planner_system_instruction(student_ctx, state)
 
-        goal_creation_res = await self._persist_structured_goal_plan(state)
+        await self._build_structured_goal_preview(state)
         goal_summary = state.get("learning_goal_state")
-        if isinstance(goal_summary, dict) and goal_summary.get("milestones"):
+        if (
+            isinstance(goal_summary, dict)
+            and goal_summary.get("milestones")
+            and state.get("_pending_goal_proposal") is not None
+        ):
             ms_lines = "\n".join(
                 f"{m['sequence_order']}. {m['topic_title']} (Target: {m.get('target_completion_date') or 'TBD'})"
                 for m in goal_summary["milestones"]

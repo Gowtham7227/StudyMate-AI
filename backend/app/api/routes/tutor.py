@@ -1030,6 +1030,41 @@ async def execute_tutor_turn(
                 if refreshed_goal is not None:
                     result_state["learning_goal_state"] = refreshed_goal
 
+        # 10. Commit boundary goal proposal / confirmation prepared during read-only graph execution
+        pending_confirm_id = result_state.get("_pending_goal_confirm_id")
+        pending_goal_prop = result_state.get("_pending_goal_proposal")
+        if pending_confirm_id:
+            await AutonomousGoalService.confirm_goal(
+                db,
+                student_id=current_student.id,
+                plan_id=str(pending_confirm_id),
+            )
+            refreshed_goal = await AutonomousGoalService.build_goal_progress_summary(
+                db,
+                student_id=current_student.id,
+                now=now,
+            )
+            if refreshed_goal is not None:
+                result_state["learning_goal_state"] = refreshed_goal
+        elif isinstance(pending_goal_prop, dict) and pending_goal_prop.get("title"):
+            await AutonomousGoalService.propose_or_create_goal(
+                db,
+                current_student,
+                title=str(pending_goal_prop["title"]),
+                target_days=int(pending_goal_prop.get("target_days") or 7),
+                explicit_topic_id=pending_goal_prop.get("explicit_topic_id"),
+                topic_hint=pending_goal_prop.get("topic_hint"),
+                auto_confirm=bool(pending_goal_prop.get("auto_confirm", False)),
+                now=now,
+            )
+            refreshed_goal = await AutonomousGoalService.build_goal_progress_summary(
+                db,
+                student_id=current_student.id,
+                now=now,
+            )
+            if refreshed_goal is not None:
+                result_state["learning_goal_state"] = refreshed_goal
+
         commit_attempted = True
         await safe_commit_audio_artifacts_batch(
             db=db,
