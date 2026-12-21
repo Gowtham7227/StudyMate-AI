@@ -957,3 +957,41 @@ async def test_18_student_isolation(db_session: AsyncSession):
     assert rec_a.difficulty == "easy"
     assert rec_b.difficulty == "challenging"
     assert rec_b.target_focus_concept is None
+
+
+@pytest.mark.asyncio
+async def test_19_quiz_budget_exhausted_fallback_enforces_topic_and_difficulty(db_session: AsyncSession):
+    await seed_curriculum(db_session)
+    await _create_student(db_session, student_id="std_c2_budget", grade_or_year=10)
+    now = datetime.now(timezone.utc)
+    await _record_quiz_attempts(
+        db_session,
+        student_id="std_c2_budget",
+        topic_id="top_math_10_quad",
+        scores=[0.90, 0.92, 0.95, 0.94],
+        base_time=now - timedelta(hours=5),
+    )
+    await db_session.commit()
+
+    kp = await KnowledgeProfileService.build_student_knowledge_profile(
+        db_session, student_id="std_c2_budget", active_topic_id="top_math_10_quad", now=now
+    )
+    agent = QuizAgent(llm_service=_make_quiz_mock_llm())
+    out = await agent.execute(
+        _base_c2_state(
+            student_id="std_c2_budget",
+            user_message="Quiz me!",
+            active_topic_id="top_math_10_quad",
+            active_topic_name="Quadratic Equations",
+            knowledge_profile=kp,
+            llm_call_count=2,
+            max_llm_budget=2,
+        )
+    )
+    q = out["quiz_question"]
+    assert q["difficulty"] == "challenging"
+    assert q["recommended_difficulty"] == "challenging"
+    assert q["topic_id"] == "top_math_10_quad"
+    assert q["topic_title"] == "Quadratic Equations"
+    assert q["selection_reason"]
+    assert out["structured_content"]["recommended_difficulty"] == "challenging"

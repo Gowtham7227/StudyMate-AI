@@ -88,19 +88,30 @@ class QuizAgent:
         max_budget = state.get("max_llm_budget", 1)
         if call_count >= max_budget:
             # Deterministic budget-limit fallback question
-            fallback_q = {
-                "question_text": f"What is the standard formula used in {topic_display}?",
-                "expected_answer": formulas,
-                "speech_text": f"What is the standard formula used in {topic_display}?",
-                "hint": "Check your textbook summary section.",
-                "difficulty": target_diff,
-            }
+            fallback_q = validate_and_enforce_quiz_metadata(
+                {
+                    "question_text": f"What is the standard formula used in {topic_display}?",
+                    "expected_answer": formulas,
+                    "speech_text": f"What is the standard formula used in {topic_display}?",
+                    "hint": "Check your textbook summary section.",
+                    "difficulty": target_diff,
+                },
+                adaptive_rec,
+                fallback_topic_title=topic,
+            )
             state["quiz_question"] = fallback_q
-            state["final_response"] = f"### ❓ ప్రశ్న (Question)\n{fallback_q['question_text']}\n\n*సూచన (Hint):* {fallback_q['hint']}"
+            state["final_response"] = (
+                f"### ❓ ప్రశ్న (Question)\n{fallback_q['question_text']}\n\n"
+                f"*సూచన (Hint):* {fallback_q['hint']}"
+            )
+            if fallback_q.get("selection_reason"):
+                state["final_response"] += f"\n\n*అభ్యాస స్థాయి:* {fallback_q['selection_reason']}"
             state["visual_content"] = state["final_response"]
             state["speech_text"] = fallback_q["speech_text"]
             state["structured_content"] = {
                 "title": topic_display,
+                "selection_reason": fallback_q.get("selection_reason"),
+                "recommended_difficulty": fallback_q["difficulty"],
                 "blocks": [
                     ContentBlock(
                         type="knowledge_check",
