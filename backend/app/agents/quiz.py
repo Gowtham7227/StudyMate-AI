@@ -2,6 +2,10 @@ from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
 from backend.app.agents.state import AgentState, WorkflowType, record_agent_trace
 from backend.app.schemas.educational_content import ContentBlock
+from backend.app.services.adaptive_learning_engine import (
+    compute_adaptive_quiz_recommendation,
+    validate_and_enforce_quiz_metadata,
+)
 from backend.app.services.llm_service import (
     invoke_llm_generate,
     resolve_task_model_preference,
@@ -49,17 +53,35 @@ class QuizAgent:
         topic_display = topic or "Requested Syllabus Topic"
         formulas = state.get("verified_formulas_json") or "None"
 
-        # Adapt difficulty based on performance analysis or mastery
+        student_ctx = state.get("student_context") or {}
+        lang = student_ctx.get("preferred_language", "te-IN")
         perf = state.get("performance_analysis") or {}
-        mastery = float(perf.get("new_mastery", state.get("current_mastery", 0.5)))
-        if perf.get("recommended_difficulty"):
-            target_diff = perf["recommended_difficulty"]
-        elif mastery >= 0.8:
-            target_diff = "challenging"
-        elif mastery < 0.5:
-            target_diff = "easy"
+
+        precomputed_rec = state.get("adaptive_recommendation")
+        if (
+            isinstance(precomputed_rec, dict)
+            and precomputed_rec.get("difficulty")
+            and precomputed_rec.get("topic_id") == state.get("active_topic_id")
+        ):
+            adaptive_rec = precomputed_rec
         else:
-            target_diff = "medium"
+            adaptive_rec = compute_adaptive_quiz_recommendation(
+                topic_id=state.get("active_topic_id"),
+                topic_title=topic,
+                knowledge_profile=state.get("knowledge_profile"),
+                workflow=state.get("workflow"),
+                loop_count=int(state.get("loop_count", 0) or 0),
+                weak_concepts=state.get("weak_concepts"),
+                active_misconceptions=state.get("active_misconceptions"),
+                performance_analysis=perf,
+                explicit_current_mastery=state.get("current_mastery"),
+                selection_mode="active_topic" if state.get("active_topic_id") else "stateless_fallback",
+                language=lang,
+            ).to_dict()
+            state["adaptive_recommendation"] = adaptive_rec
+
+        target_diff = adaptive_rec["difficulty"]
+        state["recommended_difficulty"] = target_diff
 
         # Check LLM budget BEFORE making an LLM call
         call_count = state.get("llm_call_count", 0)
@@ -104,17 +126,21 @@ class QuizAgent:
 
         objectives = state.get("learning_objectives_json") or "None"
         active_miscs = state.get("active_misconceptions") or []
+        focus_concept = adaptive_rec.get("target_focus_concept")
+        if not focus_concept and active_miscs:
+            focus_concept = active_miscs[0].get("description", active_miscs[0].get("title", ""))
         misc_focus = ""
-        if active_miscs:
-            misc_desc = active_miscs[0].get("description", active_miscs[0].get("title", ""))
-            misc_focus = f"\nTargeted Diagnostic Focus (test student's understanding against known misconception): {misc_desc}\n"
+        if focus_concept:
+            misc_focus = f"\nTargeted Diagnostic Focus (test student's understanding against known misconception): {focus_concept}\n"
+        adaptive_note = adaptive_rec.get("internal_explanation", "")
 
         prompt = (
             f"Generate one syllabus-grounded quiz question for a {tier} grade {grade} student ({stream}).\n"
             f"Active Topic: {topic_display}.\n"
             f"Verified Formulas: {formulas}.\n"
             f"Learning Objectives: {objectives}.\n"
-            f"Target Difficulty: {target_diff}.\n"
+            f"Target Difficulty: {target_diff} (strictly match this deterministic difficulty).\n"
+            f"Adaptive Calibration Context: {adaptive_note}\n"
             f"Language: {lang}.\n"
             f"{misc_focus}\n"
             "Format the question with LaTeX math ($...$) if it contains equations. "
@@ -168,15 +194,23 @@ class QuizAgent:
                         "hint": "Think about the key principles.",
                         "difficulty": target_diff,
                     }
-                if not q_data.get("speech_text"):
-                    q_data["speech_text"] = clean_text_for_speech(q_data["question_text"])
+                q_data = validate_and_enforce_quiz_metadata(
+                    q_data, adaptive_rec, fallback_topic_title=topic
+                )
 
                 state["quiz_question"] = q_data
-                state["final_response"] = f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n*సూచన (Hint):* {q_data['hint']}"
+                state["final_response"] = (
+                    f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n"
+                    f"*సూచన (Hint):* {q_data['hint']}"
+                )
+                if q_data.get("selection_reason"):
+                    state["final_response"] += f"\n\n*అభ్యాస స్థాయి:* {q_data['selection_reason']}"
                 state["visual_content"] = state["final_response"]
                 state["speech_text"] = q_data["speech_text"]
                 state["structured_content"] = {
                     "title": topic_display,
+                    "selection_reason": q_data.get("selection_reason"),
+                    "recommended_difficulty": q_data["difficulty"],
                     "blocks": [
                         ContentBlock(
                             type="knowledge_check",
@@ -190,22 +224,33 @@ class QuizAgent:
                     state=state,
                     agent_name="quiz_agent",
                     outcome="quiz_generated",
-                    handoff_reason=f"Generated {target_diff} question for {topic_display}",
+                    handoff_reason=f"Generated {target_diff} question for {topic_display} ({adaptive_rec.get('reason_code')})",
                 )
             else:
-                q_data = {
-                    "question_text": f"State the core mathematical relationship of {topic_display}.",
-                    "expected_answer": formulas,
-                    "speech_text": f"State the core mathematical relationship of {topic_display}.",
-                    "hint": "Refer to the chapter summary.",
-                    "difficulty": target_diff,
-                }
+                q_data = validate_and_enforce_quiz_metadata(
+                    {
+                        "question_text": f"State the core mathematical relationship of {topic_display}.",
+                        "expected_answer": formulas,
+                        "speech_text": f"State the core mathematical relationship of {topic_display}.",
+                        "hint": "Refer to the chapter summary.",
+                        "difficulty": target_diff,
+                    },
+                    adaptive_rec,
+                    fallback_topic_title=topic,
+                )
                 state["quiz_question"] = q_data
-                state["final_response"] = f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n*సూచన (Hint):* {q_data['hint']}"
+                state["final_response"] = (
+                    f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n"
+                    f"*సూచన (Hint):* {q_data['hint']}"
+                )
+                if q_data.get("selection_reason"):
+                    state["final_response"] += f"\n\n*అభ్యాస స్థాయి:* {q_data['selection_reason']}"
                 state["visual_content"] = state["final_response"]
                 state["speech_text"] = q_data["speech_text"]
                 state["structured_content"] = {
                     "title": topic_display,
+                    "selection_reason": q_data.get("selection_reason"),
+                    "recommended_difficulty": q_data["difficulty"],
                     "blocks": [
                         ContentBlock(
                             type="knowledge_check",
@@ -219,17 +264,21 @@ class QuizAgent:
                     state=state,
                     agent_name="quiz_agent",
                     outcome="deterministic_template",
-                    handoff_reason=f"No LLM service; returned default question for {topic_display}",
+                    handoff_reason=f"No LLM service; returned {target_diff} question for {topic_display}",
                 )
         except Exception as e:
             state["error"] = f"QuizAgent error: {e}"
-            q_fallback = {
-                "question_text": f"State the primary formula of {topic_display}.",
-                "expected_answer": formulas,
-                "speech_text": f"State the primary formula of {topic_display}.",
-                "hint": "Recall the fundamental equation.",
-                "difficulty": "easy",
-            }
+            q_fallback = validate_and_enforce_quiz_metadata(
+                {
+                    "question_text": f"State the primary formula of {topic_display}.",
+                    "expected_answer": formulas,
+                    "speech_text": f"State the primary formula of {topic_display}.",
+                    "hint": "Recall the fundamental equation.",
+                    "difficulty": target_diff,
+                },
+                adaptive_rec,
+                fallback_topic_title=topic,
+            )
             state["quiz_question"] = q_fallback
             state["final_response"] = f"### ❓ ప్రశ్న: {q_fallback['question_text']}"
             state["visual_content"] = state["final_response"]

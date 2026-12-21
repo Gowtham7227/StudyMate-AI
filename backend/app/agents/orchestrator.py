@@ -10,6 +10,12 @@ from backend.app.agents.state import (
     DEFAULT_MAX_LOOPS,
     record_agent_trace,
 )
+from backend.app.services.adaptive_learning_engine import (
+    AdaptiveLearningEngine,
+    has_any_curriculum_topics,
+    has_explicit_topic_phrase,
+    validate_topic_alignment_or_context,
+)
 from backend.app.services.curriculum_resolver import CurriculumTopicResolver
 from backend.app.services.curriculum_service import CurriculumService
 
@@ -336,6 +342,45 @@ class MasterOrchestrator:
 
                 elif res.status == "not_found":
                     state["curriculum_resolution_status"] = "not_found"
+                    pre_topic_id = state.get("active_topic_id")
+                    if pre_topic_id and await has_any_curriculum_topics(self.db_session):
+                        topic_obj, align_status = await validate_topic_alignment_or_context(
+                            self.db_session,
+                            topic_id=pre_topic_id,
+                            student_id=state.get("student_id"),
+                            student_context=state.get("student_context"),
+                        )
+                        if align_status in ("unknown_topic", "out_of_scope"):
+                            state["active_topic_id"] = None
+                            state["active_topic_name"] = None
+                            state["curriculum_topic_id"] = None
+                            state["curriculum_topic_title"] = None
+                            state["verified_formulas_json"] = None
+                            state["learning_objectives_json"] = None
+                            state["curriculum_resolution_status"] = align_status
+                            state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
+                            state["is_terminal"] = True
+                            state["final_response"] = (
+                                "క్షమించండి! ఎంచుకున్న పాఠ్యాంశం మీ తరగతి లేదా విభాగం సిలబస్‌లో లేదు.\n\n"
+                                "(The requested topic is outside your enrolled grade or stream syllabus.)"
+                            )
+                            record_agent_trace(
+                                state=state,
+                                agent_name="orchestrator",
+                                outcome=f"{align_status}_active_topic",
+                                handoff_reason=f"Explicit active_topic_id rejected ({align_status})",
+                            )
+                            return state
+                        if topic_obj is not None:
+                            if not state.get("active_topic_name"):
+                                state["active_topic_name"] = topic_obj.chapter_title
+                            state["curriculum_topic_id"] = topic_obj.id
+                            state["curriculum_topic_title"] = topic_obj.chapter_title
+                            if not state.get("verified_formulas_json"):
+                                state["verified_formulas_json"] = topic_obj.verified_formulas_json
+                            if not state.get("learning_objectives_json"):
+                                state["learning_objectives_json"] = topic_obj.learning_objectives_json
+
                     # Preserve valid pre-selected active_topic_id when the user didn't
                     # switch to another resolved/out-of-scope topic; otherwise never
                     # invent ungrounded curriculum fields.
@@ -363,6 +408,47 @@ class MasterOrchestrator:
             )
         ):
             await self._hydrate_knowledge_profile(state)
+        if wf in (WorkflowType.QUIZ_GENERATION.value, WorkflowType.CONCEPT_REMEDIATION.value):
+            student_ctx = state.get("student_context") or {}
+            allow_personalized = (
+                wf == WorkflowType.QUIZ_GENERATION.value
+                and not state.get("active_topic_id")
+                and not has_explicit_topic_phrase(msg)
+            )
+            rec, selected_meta, hydrated_kp = await AdaptiveLearningEngine.recommend_for_quiz(
+                self.db_session,
+                student_id=state.get("student_id"),
+                student_context=student_ctx,
+                explicit_topic_id=(
+                    state.get("active_topic_id")
+                    if state.get("curriculum_resolution_status") == "resolved"
+                    else None
+                ),
+                active_topic_id=state.get("active_topic_id"),
+                active_topic_name=state.get("active_topic_name"),
+                knowledge_profile=state.get("knowledge_profile"),
+                workflow=wf,
+                loop_count=int(state.get("loop_count", 0) or 0),
+                weak_concepts=state.get("weak_concepts"),
+                active_misconceptions=state.get("active_misconceptions"),
+                performance_analysis=state.get("performance_analysis"),
+                explicit_current_mastery=state.get("current_mastery"),
+                allow_personalized_topic_selection=allow_personalized,
+                language=student_ctx.get("preferred_language", "te-IN"),
+            )
+            if selected_meta is not None:
+                state["active_topic_id"] = selected_meta["topic_id"]
+                state["active_topic_name"] = selected_meta["topic_title"]
+                state["curriculum_topic_id"] = selected_meta["topic_id"]
+                state["curriculum_topic_title"] = selected_meta["topic_title"]
+                state["verified_formulas_json"] = selected_meta.get("verified_formulas_json")
+                state["learning_objectives_json"] = selected_meta.get("learning_objectives_json")
+                state["curriculum_context"] = selected_meta.get("curriculum_context")
+                state["curriculum_resolution_status"] = "personalized"
+            if hydrated_kp is not None:
+                state["knowledge_profile"] = hydrated_kp
+            state["adaptive_recommendation"] = rec.to_dict()
+            state["recommended_difficulty"] = rec.difficulty
         record_agent_trace(
             state=state,
             agent_name="orchestrator",

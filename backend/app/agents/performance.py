@@ -5,6 +5,9 @@ from backend.app.agents.state import (
     record_agent_trace,
     should_invoke_teacher_remediation,
 )
+from backend.app.services.adaptive_learning_engine import (
+    compute_adaptive_quiz_recommendation,
+)
 from backend.app.services.knowledge_profile_service import (
     apply_in_turn_evaluation_to_profile,
     compute_evidence_confidence,
@@ -90,7 +93,24 @@ class PerformanceAnalyst:
                 state["knowledge_profile"] = kp
 
         active_tp = kp.get("active_topic") if isinstance(kp, dict) and isinstance(kp.get("active_topic"), dict) else None
+        student_ctx = state.get("student_context") or {}
+        adaptive_rec = compute_adaptive_quiz_recommendation(
+            topic_id=state.get("active_topic_id"),
+            topic_title=state.get("active_topic_name"),
+            topic_profile=active_tp,
+            knowledge_profile=kp,
+            workflow=wf,
+            loop_count=int(state.get("loop_count", 0) or 0),
+            weak_concepts=weak,
+            active_misconceptions=state.get("active_misconceptions"),
+            performance_analysis={"new_mastery": new_mastery, "recommended_difficulty": rec_diff}
+            if active_tp is None
+            else prev_analysis,
+            explicit_current_mastery=new_mastery,
+            language=student_ctx.get("preferred_language", "te-IN"),
+        )
         if active_tp is not None:
+            rec_diff = adaptive_rec.difficulty
             knowledge_status = active_tp.get("status", "not_started")
             evidence_level = active_tp.get("evidence_level", "none")
             confidence_score = active_tp.get("confidence_score", 0.0)
@@ -105,6 +125,9 @@ class PerformanceAnalyst:
             knowledge_status = "not_started"
             trend = "insufficient_data"
 
+        adaptive_rec_dict = adaptive_rec.to_dict()
+        state["adaptive_recommendation"] = adaptive_rec_dict
+
         analysis = {
             "topic_id": state.get("active_topic_id"),
             "topic_name": state.get("active_topic_name", "General"),
@@ -117,6 +140,7 @@ class PerformanceAnalyst:
             "confidence_score": confidence_score,
             "trend": trend,
             "recommended_difficulty": rec_diff,
+            "adaptive_recommendation": adaptive_rec_dict,
             "needs_remediation": not is_correct or new_mastery < 0.6,
             "deeper_teaching_needed": deeper_needed if is_eval_remediation else False,
             "remediation_routing_reason": deeper_reason if is_eval_remediation else None,

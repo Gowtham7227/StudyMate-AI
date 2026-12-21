@@ -122,6 +122,7 @@ class AgentState(TypedDict, total=False):
     weak_concepts: Optional[List[str]]
     learning_history: Optional[List[Dict[str, Any]]]
     recommended_difficulty: Optional[str]
+    adaptive_recommendation: Optional[Dict[str, Any]]
     performance_analysis: Optional[Dict[str, Any]]  # Preserved
     knowledge_profile: Optional[Dict[str, Any]]
 
