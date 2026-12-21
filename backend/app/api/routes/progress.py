@@ -3,16 +3,23 @@ from datetime import datetime
 from typing import Optional, List, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel
-from sqlalchemy import select, func
+from sqlalchemy import select, func, case
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.app.db.models.curriculum import Topic, Subject, TopicStreamMapping
+from backend.app.db.models.learner_memory import StudentMisconception
 from backend.app.db.models.student import Student
 from backend.app.db.models.progress import LearningProgress
 from backend.app.db.models.quiz import Quiz, QuizQuestion, StudentAnswer, EvaluationResult
+from backend.app.services.adaptive_learning_engine import AdaptiveLearningEngine
 from backend.app.services.curriculum_service import CurriculumService
-from backend.app.services.knowledge_profile_service import KnowledgeProfileService
+from backend.app.services.knowledge_profile_service import (
+    MIN_EVIDENCE_ATTEMPTS,
+    KnowledgeProfileService,
+    compute_evidence_confidence,
+    compute_topic_mastery_metrics,
+)
 from backend.app.services.learner_memory_service import LearnerMemoryService
 from backend.app.api.security import get_db, get_current_student
 
@@ -166,14 +173,76 @@ async def get_progress_summary(
         student_id=current_student.id,
     )
 
+    ans_count_stmt = select(func.count(StudentAnswer.id)).where(
+        StudentAnswer.student_id == current_student.id
+    )
+    questions_answered = int((await session.execute(ans_count_stmt)).scalar() or 0)
+
+    eval_stats_stmt = select(
+        func.count(EvaluationResult.id),
+        func.sum(case((EvaluationResult.is_correct == 1, 1), else_=0)),
+    ).where(EvaluationResult.student_id == current_student.id)
+    eval_row = (await session.execute(eval_stats_stmt)).one()
+    evaluated_questions = int(eval_row[0] or 0)
+    correct_questions = int(eval_row[1] or 0)
+
+    overall_evidence_level, overall_confidence_score = compute_evidence_confidence(evaluated_questions)
+    has_sufficient_evidence = evaluated_questions >= MIN_EVIDENCE_ATTEMPTS
+    if has_sufficient_evidence and evaluated_questions > 0:
+        overall_accuracy: Optional[float] = round(correct_questions / float(evaluated_questions), 3)
+        overall_accuracy_pct: Optional[float] = round(overall_accuracy * 100.0, 1)
+    else:
+        overall_accuracy = None
+        overall_accuracy_pct = None
+
+    reliable_overall_mastery: Optional[float] = (
+        round(overall_mastery, 2) if (has_sufficient_evidence and topics_attempted > 0) else None
+    )
+    reliable_overall_mastery_pct: Optional[float] = (
+        round(overall_mastery * 100, 1) if (has_sufficient_evidence and topics_attempted > 0) else None
+    )
+
+    adaptive_rec, _, _ = await AdaptiveLearningEngine.recommend_for_quiz(
+        session=session,
+        student_id=current_student.id,
+        knowledge_profile=knowledge_profile,
+        allow_personalized_topic_selection=True,
+        language=current_student.preferred_language,
+    )
+    student_safe_recommendation: Optional[Dict[str, Any]] = None
+    if adaptive_rec.topic_id:
+        student_safe_recommendation = {
+            "topic_id": adaptive_rec.topic_id,
+            "topic_title": adaptive_rec.topic_title,
+            "difficulty": adaptive_rec.difficulty,
+            "reason_code": adaptive_rec.reason_code,
+            "reason": adaptive_rec.student_explanation,
+            "evidence_confidence": adaptive_rec.evidence_confidence,
+            "evidence_level": adaptive_rec.evidence_level,
+            "revision_priority": adaptive_rec.revision_priority,
+            "selection_mode": adaptive_rec.selection_mode,
+            "topic_status": adaptive_rec.topic_status,
+            "target_focus_concept": adaptive_rec.target_focus_concept,
+        }
+
     return {
         "student_id": current_student.id,
         "student_nickname": current_student.nickname,
         "education_level": current_student.education_level,
         "grade_or_year": current_student.grade_or_year,
         "group_stream": current_student.group_stream,
+        "preferred_language": current_student.preferred_language,
         "overall_mastery": round(overall_mastery, 2),
         "overall_mastery_percentage": round(overall_mastery * 100, 1),
+        "reliable_overall_mastery": reliable_overall_mastery,
+        "reliable_overall_mastery_percentage": reliable_overall_mastery_pct,
+        "questions_answered": questions_answered,
+        "evaluated_questions": evaluated_questions,
+        "overall_accuracy": overall_accuracy,
+        "overall_accuracy_percentage": overall_accuracy_pct,
+        "overall_confidence_score": overall_confidence_score,
+        "overall_evidence_level": overall_evidence_level,
+        "has_sufficient_evidence": has_sufficient_evidence,
         "total_curriculum_topics": total_curriculum_topics,
         "topics_attempted": topics_attempted,
         "topics_mastered": topics_mastered,
@@ -183,6 +252,7 @@ async def get_progress_summary(
         "weak_topics": weak_topics_list[:5],
         "recent_activity": recent_activity,
         "knowledge_profile": knowledge_profile,
+        "adaptive_recommendation": student_safe_recommendation,
     }
 
 
@@ -241,10 +311,32 @@ async def get_topic_progress_list(
 
     curriculum_tree = curriculum_data.get("curriculum", [])
 
-    # Fetch all progress records for student
+    # Fetch all progress records and student-scoped evaluations/misconceptions cleanly
     prog_stmt = select(LearningProgress).where(LearningProgress.student_id == current_student.id)
     prog_res = await session.execute(prog_stmt)
     progress_map = {p.topic_id: p for p in prog_res.scalars().all()}
+    attempts_by_topic, evals_by_topic = await KnowledgeProfileService._fetch_answers_and_evaluations(
+        session=session, student_id=current_student.id
+    )
+    misc_rows = (
+        await session.execute(
+            select(StudentMisconception)
+            .where(StudentMisconception.student_id == current_student.id)
+            .order_by(StudentMisconception.last_observed_at.desc())
+        )
+    ).scalars().all()
+    misc_by_topic: Dict[str, List[Dict[str, Any]]] = {}
+    for m in misc_rows:
+        misc_by_topic.setdefault(m.topic_id, []).append(
+            {
+                "concept_key": m.concept_key,
+                "title": m.title,
+                "category": m.category,
+                "occurrence_count": m.occurrence_count,
+                "status": m.status,
+                "last_observed_at": m.last_observed_at,
+            }
+        )
 
     topic_items = []
     for subj in curriculum_tree:
@@ -266,6 +358,29 @@ async def get_topic_progress_list(
             else:
                 status_str = "not_started"
 
+            persisted_dict = (
+                {
+                    "mastery_score": prog.mastery_score,
+                    "practice_count": prog.practice_count,
+                    "needs_revision": bool(prog.needs_revision),
+                    "last_practiced_at": prog.last_practiced_at,
+                    "next_review_due_at": prog.next_review_due_at,
+                }
+                if prog
+                else None
+            )
+            metrics = compute_topic_mastery_metrics(
+                topic_id=t_id,
+                topic_title=t.get("chapter_title", ""),
+                topic_title_telugu=t.get("chapter_title_telugu"),
+                subject_id=s_id,
+                subject_name=s_name,
+                attempted_questions=attempts_by_topic.get(t_id, 0),
+                evaluations=evals_by_topic.get(t_id, []),
+                misconceptions=misc_by_topic.get(t_id, []),
+                persisted_progress=persisted_dict,
+            )
+            acc = metrics.get("accuracy")
             topic_items.append({
                 "topic_id": t_id,
                 "subject_id": s_id,
@@ -277,9 +392,22 @@ async def get_topic_progress_list(
                 "mastery_score": mastery,
                 "mastery_percentage": round(mastery * 100, 1),
                 "practice_count": practice_cnt,
-                "needs_revision": needs_rev,
-                "last_practiced_at": last_dt,
+                "needs_revision": bool(needs_rev or metrics.get("needs_revision")),
+                "last_practiced_at": last_dt or metrics.get("last_practiced_at"),
                 "status": status_str,
+                "knowledge_status": metrics["status"],
+                "calibrated_mastery": metrics["calibrated_mastery"],
+                "calibrated_mastery_percentage": metrics["mastery_percentage"],
+                "confidence_score": metrics["confidence_score"],
+                "evidence_level": metrics["evidence_level"],
+                "trend": metrics["trend"],
+                "trend_delta": metrics["trend_delta"],
+                "evaluated_questions": metrics["evaluated_questions"],
+                "attempted_questions": metrics["attempted_questions"],
+                "accuracy": acc,
+                "accuracy_percentage": round(float(acc) * 100.0, 1) if acc is not None else None,
+                "repeated_misconception_count": metrics["repeated_misconception_count"],
+                "active_misconception_count": metrics["active_misconception_count"],
             })
 
     return {

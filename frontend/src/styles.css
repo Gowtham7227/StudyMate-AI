@@ -2613,3 +2613,221 @@ body {
     align-items: stretch;
   }
 }
+
+/* Phase C3: Responsive Student Learning Dashboard */
+.spd-dashboard {
+  display: flex;
+  flex-direction: column;
+  gap: 1.25rem;
+  width: 100%;
+  max-width: 100%;
+  overflow-x: hidden;
+}
+
+.spd-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.spd-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+
+.spd-btn-secondary,
+.spd-btn-primary,
+.spd-lang-btn {
+  min-height: 40px;
+  border-radius: 10px;
+  font-size: 0.85rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+}
+
+.spd-btn-secondary {
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  color: #1e293b;
+  padding: 0.45rem 0.9rem;
+}
+
+.spd-btn-primary {
+  background: #4338ca;
+  border: 1px solid #3730a3;
+  color: #ffffff;
+  padding: 0.55rem 1.05rem;
+}
+
+.spd-btn-primary:hover {
+  background: #3730a3;
+}
+
+.spd-lang-switch {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+
+.spd-lang-btn {
+  min-height: 38px;
+  border: none;
+  border-radius: 0;
+  padding: 0.35rem 0.75rem;
+  background: transparent;
+  color: #334155;
+}
+
+.spd-lang-btn.active {
+  background: #4338ca;
+  color: #ffffff;
+}
+
+.spd-kpi-grid {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 0.9rem;
+}
+
+.spd-card {
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 14px;
+  padding: 1.15rem;
+  box-shadow: 0 2px 8px rgba(15, 23, 42, 0.04);
+}
+
+.spd-adaptive-card {
+  background: linear-gradient(135deg, #eef2ff 0%, #f8fafc 100%);
+  border: 1px solid #c7d2fe;
+  border-radius: 16px;
+  padding: 1.25rem;
+  box-shadow: 0 4px 12px rgba(67, 56, 202, 0.08);
+}
+
+.spd-tabs {
+  display: flex;
+  gap: 0.4rem;
+  border-bottom: 2px solid #e2e8f0;
+  padding-bottom: 0.5rem;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.spd-tab-btn {
+  padding: 0.55rem 0.95rem;
+  border: none;
+  border-bottom: 3px solid transparent;
+  background: transparent;
+  font-weight: 700;
+  font-size: 0.9rem;
+  color: #475569;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.spd-tab-btn.active {
+  color: #4338ca;
+  border-bottom-color: #4338ca;
+}
+
+.spd-subject-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 0.9rem;
+}
+
+.spd-chart-list {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.spd-chart-row {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+}
+
+.spd-topic-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 0.85rem 1rem;
+  border-radius: 10px;
+  border: 1px solid #e2e8f0;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.spd-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.2rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.spd-skeleton-block {
+  height: 18px;
+  border-radius: 8px;
+  background: #e2e8f0;
+}
+
+.spd-disclaimer {
+  font-size: 0.78rem;
+  color: #475569;
+  background: rgba(255, 255, 255, 0.75);
+  border: 1px dashed #cbd5e1;
+  border-radius: 8px;
+  padding: 0.45rem 0.65rem;
+  margin-top: 0.65rem;
+}
+
+.spd-btn-secondary:focus-visible,
+.spd-btn-primary:focus-visible,
+.spd-lang-btn:focus-visible,
+.spd-tab-btn:focus-visible {
+  outline: 3px solid #4338ca;
+  outline-offset: 2px;
+}
+
+@media (max-width: 900px) {
+  .spd-kpi-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 640px) {
+  .spd-kpi-grid {
+    grid-template-columns: 1fr;
+  }
+  .spd-subject-grid {
+    grid-template-columns: 1fr;
+  }
+  .spd-topic-row {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .spd-btn-primary,
+  .spd-btn-secondary {
+    width: 100%;
+  }
+  .spd-header-actions {
+    width: 100%;
+    justify-content: space-between;
+  }
+}

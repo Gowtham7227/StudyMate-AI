@@ -332,3 +332,81 @@ async def test_student_isolation_in_progress(client, db_session):
     assert res_b_topic.json()["practice_count"] == 0
     assert res_b_topic.json()["status"] == "not_started"
     assert res_b_topic.json()["recent_evaluations"] == []
+
+
+@pytest.mark.asyncio
+async def test_progress_summary_and_topics_include_adaptive_and_confidence_signals(client, db_session):
+    """Summary & topics expose Phase C1 confidence/status & Phase C2 recommendation without fabricating insufficient accuracy."""
+    await seed_curriculum(db_session)
+
+    reg_res = await client.post("/api/v1/auth/register", json={
+        "nickname": "AdaptiveDashStudent",
+        "education_level": "school",
+        "grade_or_year": 10,
+        "group_stream": None,
+        "preferred_language": "en-IN",
+    })
+    assert reg_res.status_code == 201
+    token = reg_res.json()["access_token"]
+    student_id = reg_res.json()["student_id"]
+    headers = {"Authorization": f"Bearer {token}"}
+
+    # Seed 1 evaluated answer on Quadratic Equations -> insufficient_evidence
+    now = datetime.now(timezone.utc)
+    quiz = Quiz(
+        id="qz_dash_1",
+        student_id=student_id,
+        topic_id="top_math_10_quad",
+        difficulty="easy",
+        created_at=now,
+    )
+    qq = QuizQuestion(
+        id="qq_dash_1",
+        quiz_id="qz_dash_1",
+        student_id=student_id,
+        question_text="What is discriminant?",
+        expected_answer="b^2 - 4ac",
+        hint="Check quadratic formula.",
+        difficulty="easy",
+    )
+    ans = StudentAnswer(
+        id="ans_dash_1",
+        quiz_id="qz_dash_1",
+        question_id="qq_dash_1",
+        student_id=student_id,
+        transcript="b^2 - 4ac",
+        submitted_at=now,
+    )
+    ev = EvaluationResult(
+        id="eval_dash_1",
+        answer_id="ans_dash_1",
+        student_id=student_id,
+        is_correct=1,
+        score=1.0,
+        feedback_text="Correct!",
+        evaluated_at=now,
+    )
+    db_session.add_all([quiz, qq, ans, ev])
+    await db_session.commit()
+
+    sum_res = await client.get("/api/v1/progress/summary", headers=headers)
+    assert sum_res.status_code == 200
+    sdata = sum_res.json()
+    assert sdata["questions_answered"] == 1
+    assert sdata["evaluated_questions"] == 1
+    assert sdata["has_sufficient_evidence"] is False
+    # Never fabricate aggregate accuracy from < 3 attempts
+    assert sdata["overall_accuracy"] is None
+    assert sdata["overall_accuracy_percentage"] is None
+    assert sdata["overall_evidence_level"] == "insufficient"
+    assert sdata["adaptive_recommendation"] is not None
+    assert sdata["adaptive_recommendation"]["difficulty"] == "easy"
+    assert "internal_explanation" not in sdata["adaptive_recommendation"]
+
+    top_res = await client.get("/api/v1/progress/topics", headers=headers)
+    assert top_res.status_code == 200
+    quad_topic = next(t for t in top_res.json()["topics"] if t["topic_id"] == "top_math_10_quad")
+    assert quad_topic["knowledge_status"] == "insufficient_evidence"
+    assert quad_topic["evidence_level"] == "insufficient"
+    assert quad_topic["confidence_score"] == 0.15
+    assert quad_topic["evaluated_questions"] == 1

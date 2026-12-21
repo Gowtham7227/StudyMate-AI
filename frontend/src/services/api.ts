@@ -180,14 +180,80 @@ export interface RecentActivityProgress {
   last_practiced_at?: string | null;
 }
 
+export interface AdaptiveQuizRecommendation {
+  topic_id: string;
+  topic_title?: string | null;
+  difficulty: 'easy' | 'medium' | 'challenging' | string;
+  reason_code: string;
+  reason: string;
+  evidence_confidence: number;
+  evidence_level: string;
+  revision_priority: string;
+  selection_mode: string;
+  topic_status: string;
+  target_focus_concept?: string | null;
+}
+
+export interface CompactKnowledgeTopicSummary {
+  topic_id: string;
+  topic_title: string;
+  calibrated_mastery?: number | null;
+  accuracy?: number | null;
+  evaluated_questions: number;
+  evidence_level: string;
+  status: string;
+  trend: string;
+  needs_revision: boolean;
+  repeated_misconception_count: number;
+}
+
+export interface RepeatedMisconceptionSummary {
+  topic_id: string;
+  topic_title: string;
+  title?: string;
+  category?: string;
+  occurrence_count: number;
+  status?: string;
+}
+
+export interface KnowledgeProfileData {
+  student_id: string;
+  strong_topics: CompactKnowledgeTopicSummary[];
+  weak_topics: CompactKnowledgeTopicSummary[];
+  revision_due_topics: CompactKnowledgeTopicSummary[];
+  insufficient_evidence_topics: CompactKnowledgeTopicSummary[];
+  improving_topics: CompactKnowledgeTopicSummary[];
+  declining_topics: CompactKnowledgeTopicSummary[];
+  repeated_misconceptions: RepeatedMisconceptionSummary[];
+  totals?: {
+    topics_started: number;
+    topics_strong: number;
+    topics_weak: number;
+    topics_revision_needed: number;
+    topics_insufficient_evidence: number;
+    total_attempted_questions: number;
+    total_evaluated_questions: number;
+  };
+}
+
 export interface ProgressSummaryResponse {
   student_id: string;
   student_nickname: string;
   education_level: string;
   grade_or_year: number;
   group_stream?: string | null;
+  preferred_language?: string;
   overall_mastery: number;
   overall_mastery_percentage: number;
+  reliable_overall_mastery?: number | null;
+  reliable_overall_mastery_percentage?: number | null;
+  questions_answered?: number;
+  evaluated_questions?: number;
+  overall_accuracy?: number | null;
+  overall_accuracy_percentage?: number | null;
+  overall_confidence_score?: number;
+  overall_evidence_level?: string;
+  has_sufficient_evidence?: boolean;
   total_curriculum_topics: number;
   topics_attempted: number;
   topics_mastered: number;
@@ -196,6 +262,8 @@ export interface ProgressSummaryResponse {
   subject_breakdown: SubjectProgress[];
   weak_topics: WeakTopicProgress[];
   recent_activity: RecentActivityProgress[];
+  knowledge_profile?: KnowledgeProfileData;
+  adaptive_recommendation?: AdaptiveQuizRecommendation | null;
 }
 
 export interface TopicProgressItem {
@@ -212,6 +280,19 @@ export interface TopicProgressItem {
   needs_revision: boolean;
   last_practiced_at?: string | null;
   status: 'mastered' | 'in_progress' | 'not_started';
+  knowledge_status?: 'strong' | 'developing' | 'weak' | 'insufficient_evidence' | 'not_started' | string;
+  calibrated_mastery?: number | null;
+  calibrated_mastery_percentage?: number | null;
+  confidence_score?: number;
+  evidence_level?: string;
+  trend?: 'improving' | 'declining' | 'stable' | 'insufficient_data' | string;
+  trend_delta?: number | null;
+  evaluated_questions?: number;
+  attempted_questions?: number;
+  accuracy?: number | null;
+  accuracy_percentage?: number | null;
+  repeated_misconception_count?: number;
+  active_misconception_count?: number;
 }
 
 export interface TopicProgressListResponse {

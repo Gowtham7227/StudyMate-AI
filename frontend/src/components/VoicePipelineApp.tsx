@@ -450,6 +450,13 @@ export const VoicePipelineApp: React.FC = () => {
             setRawTranscript(`Please explain ${topicTitle} and give me a practice question.`);
             setCurrentStep('review');
           }}
+          onStartAdaptiveQuiz={(topicId, topicTitle) => {
+            setActiveTopicId(topicId);
+            setActiveTopicTitle(topicTitle);
+            setMainView('tutor');
+            setRawTranscript(`Quiz me on ${topicTitle}.`);
+            setCurrentStep('review');
+          }}
         />
       ) : (
         <>
