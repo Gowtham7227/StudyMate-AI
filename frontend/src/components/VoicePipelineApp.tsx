@@ -1,20 +1,30 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { AudioRecorder } from './AudioRecorder';
 import { TranscriptReview } from './TranscriptReview';
 import { TutorResponseView } from './TutorResponseView';
 import { StudentProgressDashboard } from './StudentProgressDashboard';
 import { CurriculumNavigator } from './CurriculumNavigator';
+import { StreamingVoiceSession } from './StreamingVoiceSession';
+import {
+  CompanionConversationMessage,
+  ContextualLearningBar,
+  ProactiveTutorHero,
+} from './AgentCompanionStage';
 import {
   uploadAudio,
   transcribeAudio,
   executeTutorTurn,
+  getTutorCompanionBrief,
   registerStudent,
   logoutStudent,
   refreshTokens,
   isTokenExpired,
   clearStoredAuth,
   onAuthChange,
+  CompanionBriefResponse,
+  CompanionSuggestedAction,
   StudentAuthContext,
+  TutorTurnRequest,
   TutorTurnResponse,
 } from '../services/api';
 
@@ -74,9 +84,48 @@ export const VoicePipelineApp: React.FC = () => {
   const [tutorResponse, setTutorResponse] = useState<TutorTurnResponse | null>(null);
   const [pipelineError, setPipelineError] = useState<string | null>(null);
   const [synthesizeSpeech, setSynthesizeSpeech] = useState<boolean>(true);
+  const [sessionId, setSessionId] = useState<string>('');
+  const [conversationLog, setConversationLog] = useState<CompanionConversationMessage[]>([]);
+  const [companionBrief, setCompanionBrief] = useState<CompanionBriefResponse | null>(null);
+  const [composerText, setComposerText] = useState<string>('');
+  const [attachedImage, setAttachedImage] = useState<{
+    base64: string;
+    mimeType: string;
+    name: string;
+    previewUrl: string;
+  } | null>(null);
+  const [liveVoiceMode, setLiveVoiceMode] = useState<boolean>(false);
+  const [isTeluguUi, setIsTeluguUi] = useState<boolean>(() =>
+    Boolean(student.preferredLanguage && student.preferredLanguage.toLowerCase().startsWith('te'))
+  );
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
 
   const isDemoProfile = student.id === 'std_demo_student';
   const isAuthenticated = Boolean(authToken && !isTokenExpired(authToken) && !isDemoProfile);
+
+  // Load proactive companion brief once authenticated session opens
+  useEffect(() => {
+    if (!isAuthenticated || !authToken) {
+      setCompanionBrief(null);
+      return;
+    }
+    let cancelled = false;
+    getTutorCompanionBrief({ token: authToken, csrfToken }, activeTopicId || undefined)
+      .then((brief) => {
+        if (!cancelled) {
+          setCompanionBrief(brief);
+          if (brief.recent_session?.session_id && !sessionId) {
+            setSessionId(brief.recent_session.session_id);
+          }
+        }
+      })
+      .catch(() => {
+        // Non-blocking: companion greeting falls back cleanly without fake metrics
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isAuthenticated, authToken, csrfToken, activeTopicId]);
 
   // Synchronize React state with api client storage updates (e.g. from background refresh/logout)
   useEffect(() => {
@@ -190,29 +239,135 @@ export const VoicePipelineApp: React.FC = () => {
     }
   };
 
-  // Step 3 -> 4: Submit Corrected Transcript -> LangGraph Tutor Turn
-  const handleTranscriptSubmit = async (finalText: string) => {
+  // Core unified turn submission (shared by voice transcript, direct text, image Q&A, proactive chips, and quick quiz reply)
+  const submitTurnToTutor = async (
+    finalText: string,
+    opts?: {
+      topicIdOverride?: string | null;
+      preserveAudioId?: boolean;
+      returnToStepOnError?: PipelineStep;
+    }
+  ) => {
     setPipelineError(null);
     setCurrentStep('agent_thinking');
+    const effTopicId =
+      opts && opts.topicIdOverride !== undefined ? opts.topicIdOverride : activeTopicId;
+    const imgSnapshot = attachedImage;
 
     try {
       const activeAuth = await ensureAuthenticated();
-      const response = await executeTutorTurn(
-        {
-          user_message: finalText,
-          active_topic_id: activeTopicId || undefined,
-          audio_file_id: activeAudioId || undefined,
-          synthesize_speech: synthesizeSpeech,
-        },
-        activeAuth
-      );
+      const payload: TutorTurnRequest = {
+        user_message: finalText,
+        active_topic_id: effTopicId || undefined,
+        audio_file_id:
+          opts?.preserveAudioId === false ? undefined : activeAudioId || undefined,
+        synthesize_speech: synthesizeSpeech,
+        ...(sessionId ? { session_id: sessionId } : {}),
+        ...(imgSnapshot
+          ? { image_base64: imgSnapshot.base64, image_mime_type: imgSnapshot.mimeType }
+          : {}),
+      };
+
+      const response = await executeTutorTurn(payload, activeAuth);
 
       setTutorResponse(response);
+      if (response.session_id) {
+        setSessionId(response.session_id);
+      }
+      if (response.active_topic_id && response.active_topic_name) {
+        setActiveTopicId(response.active_topic_id);
+        setActiveTopicTitle(response.active_topic_name);
+      }
+      setConversationLog((prev) => [
+        ...prev.slice(-8),
+        {
+          id: `u_${Date.now()}`,
+          role: 'student',
+          text: finalText,
+          hasImage: Boolean(imgSnapshot),
+        },
+        {
+          id: response.turn_id || `t_${Date.now()}`,
+          role: 'tutor',
+          text: response.response_text,
+          topicName: response.active_topic_name || activeTopicTitle,
+          uiMode: response.companion_context?.ui_mode,
+        },
+      ]);
+      setAttachedImage(null);
+      setComposerText('');
+      setActiveAudioId(null);
       setCurrentStep('completed');
     } catch (err: any) {
       setPipelineError(err.message || 'Tutor agent turn execution failed.');
-      setCurrentStep('review');
+      setCurrentStep(opts?.returnToStepOnError || 'record');
     }
+  };
+
+  // Step 3 -> 4: Submit Corrected Transcript -> LangGraph Tutor Turn
+  const handleTranscriptSubmit = async (finalText: string) => {
+    await submitTurnToTutor(finalText, {
+      preserveAudioId: true,
+      returnToStepOnError: 'review',
+    });
+  };
+
+  const handleImageFileSelected = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const allowed = ['image/jpeg', 'image/png', 'image/webp'];
+    if (!allowed.includes(file.type)) {
+      setPipelineError('Please select a PNG, JPEG, or WebP textbook or notebook photo.');
+      e.target.value = '';
+      return;
+    }
+    if (file.size > 4 * 1024 * 1024) {
+      setPipelineError('Selected image exceeds 4MB limit. Please choose a smaller photo.');
+      e.target.value = '';
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      const base64Part = result.includes(',') ? result.split(',')[1] : result;
+      if (base64Part) {
+        setPipelineError(null);
+        setAttachedImage({
+          base64: base64Part,
+          mimeType: file.type,
+          name: file.name,
+          previewUrl: result,
+        });
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleComposerSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const text =
+      composerText.trim() ||
+      (attachedImage
+        ? isTeluguUi
+          ? 'ఈ ఫోటోలోని సమస్యను దశలవారీగా వివరించండి.'
+          : 'Please read and explain this textbook/notebook image step by step.'
+        : '');
+    if (!text) return;
+    await submitTurnToTutor(text, {
+      preserveAudioId: false,
+      returnToStepOnError: 'record',
+    });
+  };
+
+  const handleSelectSuggestion = async (action: CompanionSuggestedAction) => {
+    if (action.topic_id && !activeTopicId) {
+      setActiveTopicId(action.topic_id);
+    }
+    await submitTurnToTutor(action.prompt, {
+      topicIdOverride: action.topic_id || activeTopicId,
+      preserveAudioId: false,
+      returnToStepOnError: 'record',
+    });
   };
 
   const handleStartNewTurn = () => {
@@ -225,73 +380,87 @@ export const VoicePipelineApp: React.FC = () => {
 
   return (
     <div className="voice-pipeline-container">
-      {/* Top Navigation & Student Header */}
+      {/* Top Navigation & Persistent AI Companion Presence */}
       <header className="pipeline-header">
         <div className="brand-badge">
-          <span className="logo-sparkle">✨</span>
+          <span className="logo-sparkle" aria-hidden="true">✨</span>
           <div>
-            <h1 className="header-title">AI Student Tutor</h1>
+            <h1 className="header-title">StudyMate AI</h1>
             <p className="header-sub">
-              Incremental Audio Pipeline: STT → Multi-Agent LangGraph → TTS
+              {isTeluguUi
+                ? 'వ్యక్తిగత 7-ఏజెంట్ AI గురువు (మాటలు • పాఠ్యం • ఫోటో)'
+                : 'Autonomous 7-Agent Personal Tutor (Voice • Chat • Textbook Photo)'}
             </p>
           </div>
         </div>
 
-        <div className="student-profile-badge">
-          <span className="profile-avatar">{isDemoProfile ? '👤' : '🎓'}</span>
-          <div className="profile-details">
-            <span className="profile-name">
-              {student.nickname}
-              {isDemoProfile && <span className="profile-tag-demo"> (Demo Profile)</span>}
-            </span>
-            <span className="profile-level">
-              {student.educationLevel === 'school'
-                ? `Class ${student.gradeOrYear}th (State / CBSE)`
-                : `Intermediate ${student.gradeOrYear}st Year (${student.groupStream || 'General'})`}
-            </span>
-            <div className="profile-actions-row">
-              <span
-                className={`session-status-badge ${
-                  isAuthenticated ? 'status-authenticated' : 'status-unauthenticated'
-                }`}
-              >
-                {isAuthenticated ? '● Active Session' : '○ Demo Data (Unauthenticated)'}
+        <div className="header-right-cluster">
+          <div className="spd-lang-switch" role="group" aria-label="Tutor language toggle">
+            <button
+              type="button"
+              data-testid="companion-lang-en"
+              className={`spd-lang-btn ${!isTeluguUi ? 'active' : ''}`}
+              onClick={() => setIsTeluguUi(false)}
+            >
+              EN
+            </button>
+            <button
+              type="button"
+              data-testid="companion-lang-te"
+              className={`spd-lang-btn ${isTeluguUi ? 'active' : ''}`}
+              onClick={() => setIsTeluguUi(true)}
+            >
+              తెలుగు
+            </button>
+          </div>
+
+          <div className="student-profile-badge">
+            <span className="profile-avatar">{isDemoProfile ? '👤' : '🎓'}</span>
+            <div className="profile-details">
+              <span className="profile-name">
+                {student.nickname}
+                {isDemoProfile && <span className="profile-tag-demo"> (Demo Profile)</span>}
               </span>
-              {isDemoProfile ? (
-                <button
-                  type="button"
-                  className="btn-auth-link"
-                  onClick={handleRegisterStudent}
-                  data-testid="register-student-btn"
+              <span className="profile-level">
+                {student.educationLevel === 'school'
+                  ? `Class ${student.gradeOrYear}th (State / CBSE)`
+                  : `Intermediate ${student.gradeOrYear}st Year (${student.groupStream || 'General'})`}
+              </span>
+              <div className="profile-actions-row">
+                <span
+                  className={`session-status-badge ${
+                    isAuthenticated ? 'status-authenticated' : 'status-unauthenticated'
+                  }`}
                 >
-                  Register Profile
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  className="btn-auth-link"
-                  onClick={handleLogout}
-                  data-testid="logout-student-btn"
-                >
-                  Log Out
-                </button>
-              )}
+                  {isAuthenticated ? '● Active Session' : '○ Demo Data (Unauthenticated)'}
+                </span>
+                {isDemoProfile ? (
+                  <button
+                    type="button"
+                    className="btn-auth-link"
+                    onClick={handleRegisterStudent}
+                    data-testid="register-student-btn"
+                  >
+                    Register Profile
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-auth-link"
+                    onClick={handleLogout}
+                    data-testid="logout-student-btn"
+                  >
+                    Log Out
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>
       </header>
 
-      {/* View Switcher: Voice Tutor Session vs Syllabus Topics vs Learning Progress Dashboard */}
-      <div
-        style={{
-          display: 'flex',
-          gap: '0.75rem',
-          marginBottom: '1rem',
-          borderBottom: '1px solid var(--border-color)',
-          paddingBottom: '0.75rem',
-          flexWrap: 'wrap',
-        }}
-      >
+      {/* Minimal Navigation: AI Tutor Companion | Syllabus | Progress & Mastery */}
+      <nav className="companion-nav-bar" aria-label="Workspace switcher">
         <button
           type="button"
           data-testid="tab-tutor-session"
@@ -310,7 +479,7 @@ export const VoicePipelineApp: React.FC = () => {
             fontSize: '0.9rem',
           }}
         >
-          🎙️ Voice Tutor Session
+          {isTeluguUi ? '🎙️ AI గురువు' : '🎙️ AI Tutor'}
         </button>
         <button
           type="button"
@@ -330,7 +499,7 @@ export const VoicePipelineApp: React.FC = () => {
             fontSize: '0.9rem',
           }}
         >
-          📚 Syllabus Topics
+          {isTeluguUi ? '📚 సిలబస్' : '📚 Syllabus Topics'}
         </button>
         <button
           type="button"
@@ -350,9 +519,9 @@ export const VoicePipelineApp: React.FC = () => {
             fontSize: '0.9rem',
           }}
         >
-          📊 Progress & Mastery
+          {isTeluguUi ? '📊 ప్రగతి & నైపుణ్యం' : '📊 Progress & Mastery'}
         </button>
-      </div>
+      </nav>
 
       {/* Active Syllabus Topic Banner */}
       {activeTopicTitle && (
@@ -459,240 +628,357 @@ export const VoicePipelineApp: React.FC = () => {
           }}
         />
       ) : (
-        <>
-          {/* Pipeline Stepper Indicator */}
-          <div className="stepper-bar" aria-label="Pipeline progress">
-        <div
-          className={`step-item ${currentStep === 'record' ? 'active' : ''} ${
-            currentStep !== 'record' ? 'done' : ''
-          }`}
-        >
-          <span className="step-num">1</span>
-          <span className="step-label">Record Voice</span>
-        </div>
-        <div className="step-divider"></div>
-        <div
-          className={`step-item ${
-            ['uploading', 'transcribing'].includes(currentStep) ? 'active' : ''
-          } ${['review', 'agent_thinking', 'completed'].includes(currentStep) ? 'done' : ''}`}
-        >
-          <span className="step-num">2</span>
-          <span className="step-label">Upload & STT</span>
-        </div>
-        <div className="step-divider"></div>
-        <div
-          className={`step-item ${currentStep === 'review' ? 'active' : ''} ${
-            ['agent_thinking', 'completed'].includes(currentStep) ? 'done' : ''
-          }`}
-        >
-          <span className="step-num">3</span>
-          <span className="step-label">Correct Transcript</span>
-        </div>
-        <div className="step-divider"></div>
-        <div
-          className={`step-item ${currentStep === 'agent_thinking' ? 'active' : ''} ${
-            currentStep === 'completed' ? 'done' : ''
-          }`}
-        >
-          <span className="step-num">4</span>
-          <span className="step-label">7-Agent Reasoning</span>
-        </div>
-        <div className="step-divider"></div>
-        <div className={`step-item ${currentStep === 'completed' ? 'active done' : ''}`}>
-          <span className="step-num">5</span>
-          <span className="step-label">Read & Listen</span>
-        </div>
-      </div>
-
-      {pipelineError && (
-        <div className="alert-box alert-error" role="alert">
-          <strong>Error:</strong> {pipelineError}
-        </div>
-      )}
-
-      {recoveryCode && (
-        <div
-          className="alert-box alert-success"
-          role="status"
-          style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46' }}
-        >
-          <strong>🔐 Active Student Session:</strong> Recovery code <code>{recoveryCode}</code>{' '}
-          (Save this single-use code to recover your account).
-        </div>
-      )}
-
-      {/* Main Flow Stage Views */}
-      <main className="pipeline-main-content">
-        {/* Stage 1: Microphone Capture */}
-        {currentStep === 'record' && (
-          <div className="stage-card">
-            <div className="stage-info">
-              <h2>Step 1: Ask Your Question by Voice</h2>
-              <p>
-                Speak in Telugu, English, or mixed Tanglish. The system captures your voice with
-                strict browser isolation.
-              </p>
-            </div>
-            <AudioRecorder onRecordingComplete={handleRecordingComplete} />
-          </div>
-        )}
-
-        {/* Stage 2: Uploading & Gnani STT Progress */}
-        {['uploading', 'transcribing'].includes(currentStep) && (
-          <div className="stage-card loading-card">
-            <div className="spinner-lg"></div>
-            <h3>
-              {currentStep === 'uploading'
-                ? '📤 Uploading audio to secure backend storage...'
-                : '🧠 Transcribing speech with Gnani Prisma STT (indic-auto)...'}
-            </h3>
-            <p className="loading-subtext">
-              Validating 5MB boundary and verifying audio magic bytes.
-            </p>
-          </div>
-        )}
-
-        {/* Stage 3: Transcript Review & Correction */}
-        {currentStep === 'review' && (
-          <div className="stage-card">
-            <div className="stage-info">
-              <h2>Step 3: Verify & Correct Spoken Transcript</h2>
-              <p>
-                Confirm what the AI heard. You can edit any Telugu word, formula, or phrase before
-                sending it to the multi-agent system.
-              </p>
-            </div>
-
-            {activeTopicTitle && (
-              <div
-                data-testid="topic-context-indicator"
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'space-between',
-                  background: '#f0fdf4',
-                  border: '1px solid #bbf7d0',
-                  padding: '0.5rem 0.75rem',
-                  borderRadius: '8px',
-                  marginBottom: '1rem',
-                  fontSize: '0.85rem',
-                  flexWrap: 'wrap',
-                  gap: '0.5rem',
-                }}
-              >
-                <span style={{ color: '#166534', fontWeight: 600 }}>
-                  📌 Grounded in chapter: <strong>{activeTopicTitle}</strong>
-                </span>
-                <button
-                  type="button"
-                  data-testid="detach-topic-btn"
-                  onClick={() => {
-                    setActiveTopicId(null);
-                    setActiveTopicTitle(null);
-                    setActiveSubjectName(null);
-                  }}
-                  style={{
-                    background: 'none',
-                    border: 'none',
-                    color: '#dc2626',
-                    cursor: 'pointer',
-                    fontSize: '0.8rem',
-                    fontWeight: 600,
-                    textDecoration: 'underline',
-                  }}
-                >
-                  Remove Topic Grounding
-                </button>
-              </div>
-            )}
-
-            <TranscriptReview
-              initialTranscript={rawTranscript}
-              isTranscribing={false}
-              onSubmit={handleTranscriptSubmit}
-              onReRecord={handleStartNewTurn}
-              preferredLanguage={student.preferredLanguage}
-            />
-          </div>
-        )}
-
-        {/* Stage 4: LangGraph Multi-Agent Execution Progress */}
-        {currentStep === 'agent_thinking' && (
-          <div className="stage-card loading-card">
-            <div className="spinner-lg"></div>
-            <h3>🧑‍🏫 7-Agent LangGraph Pipeline Executing...</h3>
-            <p className="loading-subtext">
-              MasterOrchestrator routing query → Grounding in curriculum → Synthesizing speech with
-              Gnani Timbre TTS...
-            </p>
-          </div>
-        )}
-
-        {/* Stage 5: Response (Text First, Then TTS Playback) */}
-        {currentStep === 'completed' && tutorResponse && (
-          <div className="stage-card">
-            <div className="stage-info">
-              <h2>Step 5: Tutor Explanation & Spoken Audio</h2>
-              <p>
-                Your answer is ready. Review the written explanation and listen to the natural spoken
-                voice.
-              </p>
-            </div>
-
-            <TutorResponseView response={tutorResponse} authToken={authToken} />
-
-            <div className="pipeline-next-actions" style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap' }}>
-              <button
-                className="btn btn-primary"
-                onClick={handleStartNewTurn}
-                data-testid="ask-followup-question-btn"
-              >
-                {activeTopicTitle ? `🎤 Continue with ${activeTopicTitle}` : '🎤 Ask Another Question'}
-              </button>
-              {activeTopicTitle && (
-                <button
-                  type="button"
-                  className="btn btn-secondary"
-                  data-testid="ask-general-question-btn"
-                  onClick={() => {
-                    setActiveTopicId(null);
-                    setActiveTopicTitle(null);
-                    setActiveSubjectName(null);
-                    handleStartNewTurn();
-                  }}
-                  style={{
-                    background: '#f8fafc',
-                    color: '#475569',
-                    border: '1px solid #cbd5e1',
-                    borderRadius: 'var(--radius-md)',
-                    padding: '0.6rem 1.2rem',
-                    fontWeight: 600,
-                    cursor: 'pointer',
-                  }}
-                >
-                  Ask Unrelated Question (Clear Chapter)
-                </button>
-              )}
-            </div>
-          </div>
-        )}
-      </main>
-
-      {/* Voice Settings Footer */}
-      <footer className="pipeline-footer">
-        <label className="toggle-label">
-          <input
-            type="checkbox"
-            checked={synthesizeSpeech}
-            onChange={(e) => setSynthesizeSpeech(e.target.checked)}
+        <div className="companion-shell" data-testid="agent-companion-workspace">
+          {/* Proactive AI Tutor Presence Banner */}
+          <ProactiveTutorHero
+            studentName={student.nickname}
+            isTeluguUi={isTeluguUi}
+            brief={companionBrief}
+            isAuthenticated={isAuthenticated}
+            activeTopicTitle={activeTopicTitle}
+            onSelectSuggestion={handleSelectSuggestion}
           />
-          <span>Enable real-time voice synthesis (Gnani Timbre TTS)</span>
-        </label>
-        <span className="security-notice">
-          🔒 Voice isolation enabled • Audio retained for 7 days with automated cleanup
-        </span>
-      </footer>
-        </>
+
+          {/* Previous Conversational History Stream (never duplicates active turn's tutor canvas) */}
+          {(() => {
+            const visibleHistory =
+              currentStep === 'completed' && tutorResponse
+                ? conversationLog.slice(-5, -1)
+                : conversationLog.slice(-4);
+            if (visibleHistory.length === 0) return null;
+            return (
+              <div className="companion-thread" data-testid="companion-conversation-thread">
+                {visibleHistory.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`companion-bubble ${msg.role === 'student' ? 'bubble-student' : 'bubble-tutor'}`}
+                  >
+                    <div className="bubble-role-tag">
+                      {msg.role === 'student'
+                        ? isTeluguUi
+                          ? '🧑‍🎓 మీరు'
+                          : '🧑‍🎓 You'
+                        : isTeluguUi
+                        ? '🧑‍🏫 AI గురువు'
+                        : '🧑‍🏫 AI Tutor'}
+                      {msg.hasImage && <span className="bubble-img-tag"> • 📷 Photo</span>}
+                    </div>
+                    <div className="bubble-text">
+                      {msg.text.length > 220 ? `${msg.text.slice(0, 217)}...` : msg.text}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
+
+          {pipelineError && (
+            <div className="alert-box alert-error" role="alert">
+              <strong>Error:</strong> {pipelineError}
+            </div>
+          )}
+
+          {recoveryCode && (
+            <div
+              className="alert-box alert-success"
+              role="status"
+              style={{ background: '#ecfdf5', border: '1px solid #a7f3d0', color: '#065f46' }}
+            >
+              <strong>🔐 Active Student Session:</strong> Recovery code <code>{recoveryCode}</code>{' '}
+              (Save this single-use code to recover your account).
+            </div>
+          )}
+
+          {/* Optional Live Hands-Free Duplex Voice Toggle (when authenticated) */}
+          {isAuthenticated && (
+            <div className="companion-voice-mode-row">
+              <button
+                type="button"
+                className={`companion-mode-toggle ${liveVoiceMode ? 'active' : ''}`}
+                data-testid="toggle-live-voice-btn"
+                onClick={() => setLiveVoiceMode((prev) => !prev)}
+              >
+                {liveVoiceMode
+                  ? isTeluguUi
+                    ? '💬 చాట్ & వాయిస్ టర్న్ మోడ్‌కు మారండి'
+                    : '💬 Switch to Turn Voice & Chat'
+                  : isTeluguUi
+                  ? '🎧 లైవ్ హ్యాండ్స్-ఫ్రీ వాయిస్ సెషన్'
+                  : '🎧 Switch to Live Hands-Free Voice'}
+              </button>
+            </div>
+          )}
+
+          {liveVoiceMode && isAuthenticated ? (
+            <StreamingVoiceSession
+              token={authToken}
+              initialSessionId={sessionId || undefined}
+              onTurnComplete={(resp) => {
+                setConversationLog((prev) => [
+                  ...prev.slice(-8),
+                  {
+                    id: `live_${Date.now()}`,
+                    role: 'tutor',
+                    text: resp.responseText,
+                  },
+                ]);
+              }}
+            />
+          ) : (
+            <main className="pipeline-main-content">
+              {/* Stage 1: Voice-First + Unified Text & Textbook Camera Capture */}
+              {currentStep === 'record' && (
+                <div className="stage-card">
+                  <div className="stage-info">
+                    <h2>Step 1: Ask Your Question by Voice</h2>
+                    <p>
+                      {isTeluguUi
+                        ? 'తెలుగు, ఇంగ్లీష్ లేదా తంగ్లీష్‌లో మాట్లాడండి — లేదా టైప్ చేసి / పాఠ్యపుస్తకం ఫోటో పంపండి.'
+                        : 'Speak naturally in Telugu or English—or type a question or snap a textbook photo below.'}
+                    </p>
+                  </div>
+
+                  <AudioRecorder onRecordingComplete={handleRecordingComplete} />
+
+                  {/* Unified Multimodal Composer: Text + Textbook/Camera Photo */}
+                  <form
+                    onSubmit={handleComposerSubmit}
+                    className="companion-composer"
+                    data-testid="multimodal-composer-form"
+                  >
+                    <input
+                      ref={imageInputRef}
+                      type="file"
+                      accept="image/png,image/jpeg,image/webp"
+                      capture="environment"
+                      data-testid="image-upload-input"
+                      onChange={handleImageFileSelected}
+                      style={{ display: 'none' }}
+                    />
+                    {attachedImage && (
+                      <div className="companion-photo-chip" data-testid="attached-image-preview">
+                        <span>📷 {attachedImage.name}</span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAttachedImage(null);
+                            if (imageInputRef.current) imageInputRef.current.value = '';
+                          }}
+                          aria-label="Remove attached image"
+                        >
+                          ✕
+                        </button>
+                      </div>
+                    )}
+                    <div className="companion-composer-row">
+                      <button
+                        type="button"
+                        className="btn-photo-attach"
+                        data-testid="attach-photo-btn"
+                        onClick={() => imageInputRef.current?.click()}
+                        title="Snap or upload textbook/homework photo"
+                      >
+                        📷 {isTeluguUi ? 'ఫోటో' : 'Photo'}
+                      </button>
+                      <input
+                        type="text"
+                        className="companion-text-input"
+                        data-testid="companion-text-input"
+                        value={composerText}
+                        onChange={(e) => setComposerText(e.target.value)}
+                        placeholder={
+                          isTeluguUi
+                            ? 'మీ సందేహం టైప్ చేయండి (ఉదా: వర్గ సమీకరణం వివరించండి)...'
+                            : 'Ask anything, solve a doubt, or explain a textbook problem...'
+                        }
+                      />
+                      <button
+                        type="submit"
+                        className="btn btn-primary"
+                        data-testid="companion-text-send-btn"
+                        disabled={!composerText.trim() && !attachedImage}
+                      >
+                        {isTeluguUi ? 'అడగండి' : 'Ask Tutor'}
+                      </button>
+                    </div>
+                  </form>
+                </div>
+              )}
+
+              {/* Stage 2: Uploading & Gnani STT Progress */}
+              {['uploading', 'transcribing'].includes(currentStep) && (
+                <div className="stage-card loading-card">
+                  <div className="spinner-lg"></div>
+                  <h3>
+                    {currentStep === 'uploading'
+                      ? '📤 Listening & preparing your audio...'
+                      : '🧠 Understanding speech (Gnani Prisma STT)...'}
+                  </h3>
+                  <p className="loading-subtext">
+                    Validating audio quality and preparing your tutor turn.
+                  </p>
+                </div>
+              )}
+
+              {/* Stage 3: Transcript Review & Correction */}
+              {currentStep === 'review' && (
+                <div className="stage-card">
+                  <div className="stage-info">
+                    <h2>Step 3: Verify & Correct Spoken Transcript</h2>
+                    <p>
+                      Confirm what the AI heard. You can edit any Telugu word, formula, or phrase
+                      before sending it to the tutor.
+                    </p>
+                  </div>
+
+                  {activeTopicTitle && (
+                    <div
+                      data-testid="topic-context-indicator"
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        background: '#f0fdf4',
+                        border: '1px solid #bbf7d0',
+                        padding: '0.5rem 0.75rem',
+                        borderRadius: '8px',
+                        marginBottom: '1rem',
+                        fontSize: '0.85rem',
+                        flexWrap: 'wrap',
+                        gap: '0.5rem',
+                      }}
+                    >
+                      <span style={{ color: '#166534', fontWeight: 600 }}>
+                        📌 Grounded in chapter: <strong>{activeTopicTitle}</strong>
+                      </span>
+                      <button
+                        type="button"
+                        data-testid="detach-topic-btn"
+                        onClick={() => {
+                          setActiveTopicId(null);
+                          setActiveTopicTitle(null);
+                          setActiveSubjectName(null);
+                        }}
+                        style={{
+                          background: 'none',
+                          border: 'none',
+                          color: '#dc2626',
+                          cursor: 'pointer',
+                          fontSize: '0.8rem',
+                          fontWeight: 600,
+                          textDecoration: 'underline',
+                        }}
+                      >
+                        Remove Topic Grounding
+                      </button>
+                    </div>
+                  )}
+
+                  <TranscriptReview
+                    initialTranscript={rawTranscript}
+                    isTranscribing={false}
+                    onSubmit={handleTranscriptSubmit}
+                    onReRecord={handleStartNewTurn}
+                    preferredLanguage={student.preferredLanguage}
+                  />
+                </div>
+              )}
+
+              {/* Stage 4: Autonomous Multi-Agent Thinking */}
+              {currentStep === 'agent_thinking' && (
+                <div className="stage-card loading-card">
+                  <div className="spinner-lg"></div>
+                  <h3>🧑‍🏫 Your AI Tutor is thinking & preparing a response...</h3>
+                  <p className="loading-subtext">
+                    Coordinating curriculum grounding, personalized difficulty, and spoken narration...
+                  </p>
+                </div>
+              )}
+
+              {/* Stage 5: Contextual Learning Canvas */}
+              {currentStep === 'completed' && tutorResponse && (
+                <div className="stage-card">
+                  <div className="stage-info">
+                    <h2>Step 5: Tutor Explanation & Spoken Audio</h2>
+                    <p>
+                      {isTeluguUi
+                        ? 'వ్రాతపూర్వక వివరణ, సూత్రాలు మరియు వాయిస్ వివరణ క్రింద అందుబాటులో ఉన్నాయి.'
+                        : 'Contextual visual explanation, practice interaction, and natural voice guidance.'}
+                    </p>
+                  </div>
+
+                  <TutorResponseView response={tutorResponse} authToken={authToken} />
+
+                  <ContextualLearningBar
+                    response={tutorResponse}
+                    isTeluguUi={isTeluguUi}
+                    onQuickAnswer={(answer) =>
+                      submitTurnToTutor(answer, {
+                        preserveAudioId: false,
+                        returnToStepOnError: 'completed',
+                      })
+                    }
+                    onSelectFollowupAction={handleSelectSuggestion}
+                  />
+
+                  <div
+                    className="pipeline-next-actions"
+                    style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.9rem' }}
+                  >
+                    <button
+                      className="btn btn-primary"
+                      onClick={handleStartNewTurn}
+                      data-testid="ask-followup-question-btn"
+                    >
+                      {activeTopicTitle
+                        ? `🎤 Continue with ${activeTopicTitle}`
+                        : '🎤 Ask Another Question'}
+                    </button>
+                    {activeTopicTitle && (
+                      <button
+                        type="button"
+                        className="btn btn-secondary"
+                        data-testid="ask-general-question-btn"
+                        onClick={() => {
+                          setActiveTopicId(null);
+                          setActiveTopicTitle(null);
+                          setActiveSubjectName(null);
+                          handleStartNewTurn();
+                        }}
+                        style={{
+                          background: '#f8fafc',
+                          color: '#475569',
+                          border: '1px solid #cbd5e1',
+                          borderRadius: 'var(--radius-md)',
+                          padding: '0.6rem 1.2rem',
+                          fontWeight: 600,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        Ask Unrelated Question (Clear Chapter)
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+            </main>
+          )}
+
+          {/* Voice Settings Footer */}
+          <footer className="pipeline-footer">
+            <label className="toggle-label">
+              <input
+                type="checkbox"
+                checked={synthesizeSpeech}
+                onChange={(e) => setSynthesizeSpeech(e.target.checked)}
+              />
+              <span>Enable real-time voice synthesis (Gnani Timbre TTS)</span>
+            </label>
+            <span className="security-notice">
+              🔒 Voice isolation enabled • Audio retained for 7 days with automated cleanup
+            </span>
+          </footer>
+        </div>
       )}
     </div>
   );

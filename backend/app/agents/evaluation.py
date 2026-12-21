@@ -196,9 +196,11 @@ class EvaluationAgent:
         question_text = q_info.get("question_text", "Concept question")
         expected_answer = q_info.get("expected_answer", "Standard answer")
         student_ans = state.get("student_answer", "")
+        image_att = state.get("image_attachment")
+        has_image = isinstance(image_att, dict) and bool(image_att.get("bytes")) and bool(image_att.get("mime_type"))
 
         # Conservative deterministic exact-match fast path BEFORE invoking LLM
-        if _is_confident_math_fast_path(expected_answer, student_ans):
+        if not has_image and _is_confident_math_fast_path(expected_answer, student_ans):
             eval_data = {
                 "is_correct": True,
                 "score": 1.0,
@@ -290,6 +292,8 @@ class EvaluationAgent:
                     temperature=0.2,
                     json_schema=EvaluationResultSchema,
                     preferred_model=preferred_model,
+                    image_bytes=image_att.get("bytes") if has_image else None,
+                    image_mime_type=image_att.get("mime_type") if has_image else None,
                 )
                 record_agent_llm_usage(
                     state,

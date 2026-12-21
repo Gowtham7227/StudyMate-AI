@@ -1,3 +1,5 @@
+import base64
+import binascii
 import os
 import uuid
 import asyncio
@@ -20,6 +22,10 @@ from backend.app.agents.state import AgentState, WorkflowType
 import json
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.learner_memory_service import LearnerMemoryService
+from backend.app.services.proactive_tutor_service import (
+    build_companion_brief,
+    build_turn_companion_context,
+)
 from backend.app.api.rate_limiter import (
     RateLimiter,
     StudentRateLimiter,
@@ -65,12 +71,91 @@ tutor_student_limiter = StudentRateLimiter(
     limit_env_var="RATE_LIMIT_TUTOR_TURN_PER_MIN",
 )
 
+MAX_IMAGE_SIZE_BYTES = 4 * 1024 * 1024  # 4 MB decoded limit
+ALLOWED_IMAGE_MIME_TYPES = {
+    "image/jpeg": "image/jpeg",
+    "image/jpg": "image/jpeg",
+    "image/png": "image/png",
+    "image/webp": "image/webp",
+}
+
+
+def validate_and_decode_image_attachment(
+    image_base64: Optional[str],
+    image_mime_type: Optional[str],
+) -> Optional[Dict[str, Any]]:
+    """
+    Strictly validate an uploaded textbook/camera image payload (allowlisted MIME type,
+    valid base64, <= 4MB decoded size, matching magic bytes). Never stores secrets or
+    raw binaries in database or telemetry.
+    """
+    if not image_base64:
+        return None
+    raw_b64 = image_base64.strip()
+    inferred_mime = (image_mime_type or "").strip().lower()
+    if raw_b64.startswith("data:") and ";base64," in raw_b64:
+        header, raw_b64 = raw_b64.split(";base64,", 1)
+        data_mime = header[5:].strip().lower()
+        if not inferred_mime:
+            inferred_mime = data_mime
+
+    canonical_mime = ALLOWED_IMAGE_MIME_TYPES.get(inferred_mime)
+    if not canonical_mime:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Unsupported image format. Please upload a PNG, JPEG, or WebP photo.",
+        )
+
+    # Pre-check encoded character budget to reject massive strings before decoding
+    if len(raw_b64) > (MAX_IMAGE_SIZE_BYTES * 4 // 3) + 64:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Attached image exceeds the 4MB limit.",
+        )
+
+    try:
+        decoded = base64.b64decode(raw_b64, validate=True)
+    except (binascii.Error, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Invalid base64 image payload.",
+        )
+
+    if not decoded or len(decoded) > MAX_IMAGE_SIZE_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_CONTENT_TOO_LARGE,
+            detail="Attached image exceeds the 4MB limit or is empty.",
+        )
+
+    # Magic-byte verification
+    is_jpeg = decoded.startswith(b"\xff\xd8\xff")
+    is_png = decoded.startswith(b"\x89PNG\r\n\x1a\n")
+    is_webp = len(decoded) >= 12 and decoded[:4] == b"RIFF" and decoded[8:12] == b"WEBP"
+    if (
+        (canonical_mime == "image/jpeg" and not is_jpeg)
+        or (canonical_mime == "image/png" and not is_png)
+        or (canonical_mime == "image/webp" and not is_webp)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Uploaded image content does not match the declared format.",
+        )
+
+    return {
+        "bytes": decoded,
+        "mime_type": canonical_mime,
+        "byte_size": len(decoded),
+    }
+
+
 class TutorTurnRequest(BaseModel):
     session_id: Optional[str] = None
     user_message: str = Field(min_length=1)
     active_topic_id: Optional[str] = None
     audio_file_id: Optional[str] = None
     synthesize_speech: bool = False
+    image_base64: Optional[str] = None
+    image_mime_type: Optional[str] = None
 
 class AudioSectionResponse(BaseModel):
     section_index: int
@@ -94,6 +179,30 @@ class TutorTurnResponse(BaseModel):
     performance_analysis: Optional[Dict[str, Any]] = None
     audio_url: Optional[str] = None
     audio_sections: Optional[List[AudioSectionResponse]] = None
+    active_topic_id: Optional[str] = None
+    active_topic_name: Optional[str] = None
+    companion_context: Optional[Dict[str, Any]] = None
+
+
+@router.get("/companion-brief")
+async def get_tutor_companion_brief(
+    active_topic_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Return proactive, student-isolated tutor greeting, unfinished activity, adaptive
+    recommendation, and contextual conversation starters.
+    """
+    safe_topic_id: Optional[str] = None
+    if active_topic_id:
+        if await CurriculumService.validate_topic_alignment(db, current_student.id, active_topic_id):
+            safe_topic_id = active_topic_id
+    return await build_companion_brief(
+        session=db,
+        student=current_student,
+        active_topic_id=safe_topic_id,
+    )
 
 def is_duplicate_answer_unique_violation(err: IntegrityError) -> bool:
     """
@@ -158,6 +267,7 @@ async def execute_tutor_turn(
     executing AI inference, and persists session/mastery updates atomically.
     """
     # Shared database-backed provider request quotas checked prior to mutating session state
+    decoded_image = validate_and_decode_image_attachment(req.image_base64, req.image_mime_type)
     await llm_provider_quota.check(db)
     if req.synthesize_speech and getattr(request.app.state, "tts_service", None):
         await tts_provider_quota.check(db)
@@ -390,6 +500,7 @@ async def execute_tutor_turn(
         "learning_objectives_json": topic.learning_objectives_json if topic else None,
         "user_message": req.user_message,
         "conversation_history": history,
+        "image_attachment": decoded_image,
         "hop_count": 0,
         "loop_count": session.remediation_count,
         "maximum_loop_count": 3,
@@ -866,6 +977,13 @@ async def execute_tutor_turn(
             )
         raise
 
+    eff_lang = learner_prefs.get("preferred_language") or current_student.preferred_language
+    companion_context = build_turn_companion_context(
+        result_state,
+        language=eff_lang,
+        has_image_attachment=bool(decoded_image),
+    )
+
     return TutorTurnResponse(
         session_id=session.id,
         turn_id=turn.id,
@@ -879,4 +997,7 @@ async def execute_tutor_turn(
         performance_analysis=perf_data,
         audio_url=audio_url,
         audio_sections=audio_sections,
+        active_topic_id=topic.id if topic else result_state.get("active_topic_id"),
+        active_topic_name=topic.chapter_title if topic else result_state.get("active_topic_name"),
+        companion_context=companion_context,
     )

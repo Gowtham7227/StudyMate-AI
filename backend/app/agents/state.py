@@ -153,6 +153,7 @@ class AgentState(TypedDict, total=False):
     # 9. Output Artifacts & Response
     # -------------------------------------------------------------------------
     conversation_history: List[Dict[str, str]]
+    image_attachment: Optional[Dict[str, Any]]
     final_response: str
     structured_content: Optional[Dict[str, Any]]
     speech_text: Optional[str]
@@ -430,3 +431,33 @@ def format_compact_knowledge_signals(state: AgentState) -> str:
     if not parts:
         return ""
     return "Knowledge Profile Signals:\n" + "\n".join(parts) + "\n"
+
+
+def format_recent_conversation_context(
+    state: AgentState,
+    *,
+    max_turns: int = 2,
+    max_chars_per_msg: int = 180,
+) -> str:
+    """
+    Format a strictly bounded summary of recent conversation turns so the tutor
+    remembers prior explanations and follow-ups without unbounded prompt growth.
+    """
+    history = state.get("conversation_history") or []
+    if not isinstance(history, list) or not history:
+        return ""
+    max_entries = max(2, max_turns * 2)
+    recent = [
+        item for item in history[-max_entries:]
+        if isinstance(item, dict) and item.get("role") in ("user", "assistant") and item.get("content")
+    ]
+    if not recent:
+        return ""
+    lines: List[str] = []
+    for item in recent:
+        role_label = "Student" if item["role"] == "user" else "Tutor"
+        snippet = str(item["content"]).replace("\n", " ").strip()
+        if len(snippet) > max_chars_per_msg:
+            snippet = snippet[: max_chars_per_msg - 3].rstrip() + "..."
+        lines.append(f"- {role_label}: {snippet}")
+    return "Recent Conversation Continuity:\n" + "\n".join(lines) + "\n"

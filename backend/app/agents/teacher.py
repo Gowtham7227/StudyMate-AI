@@ -11,6 +11,7 @@ from langchain_core.runnables import RunnableConfig
 from backend.app.agents.state import (
     AgentState,
     format_compact_knowledge_signals,
+    format_recent_conversation_context,
     record_agent_trace,
     resolve_student_tier_profile,
 )
@@ -356,6 +357,17 @@ class TeachingAgent:
         pref_context = f"\nLearner Preferences:\n- Explanation Depth: {depth}\n- Learning Style: {style}\n"
         knowledge_signals = format_compact_knowledge_signals(state)
         kp_context = f"\n{knowledge_signals}" if knowledge_signals else ""
+        recent_context = format_recent_conversation_context(state)
+        history_block = f"\n{recent_context}" if recent_context else ""
+
+        image_att = state.get("image_attachment")
+        has_image = isinstance(image_att, dict) and bool(image_att.get("bytes")) and bool(image_att.get("mime_type"))
+        image_note = (
+            "\nMultimodal Note: The student attached a textbook/notebook photo or camera snapshot. "
+            "Read the handwritten steps, diagram, or question carefully and explain step by step.\n"
+            if has_image
+            else ""
+        )
 
         if eval_result and not eval_result.get("is_correct", True):
             prompt = (
@@ -367,7 +379,9 @@ class TeachingAgent:
                 f"Student Answered: {state.get('student_answer', '')}.\n"
                 f"Diagnosed Misconception: {eval_result.get('misconception', 'Incorrect calculation')}.\n"
                 f"{pref_context}"
-                f"{kp_context}\n"
+                f"{kp_context}"
+                f"{history_block}"
+                f"{image_note}\n"
                 f"Guidelines:\n"
                 f"1. Explain the misconception kindly in {lang}.\n"
                 f"2. Present the correct formula in LaTeX ($$...$$).\n"
@@ -384,7 +398,9 @@ class TeachingAgent:
                 f"Preferred Language: {lang}.\n"
                 f"{misc_context}"
                 f"{pref_context}"
-                f"{kp_context}\n"
+                f"{kp_context}"
+                f"{history_block}"
+                f"{image_note}\n"
                 f"Structure your response with clear headings, intuition, display LaTeX equations ($$...$$), "
                 f"notation breakdown with units, a step-by-step worked example, and a knowledge-check question."
             )
@@ -437,6 +453,8 @@ class TeachingAgent:
                         temperature=0.4,
                         timeout=teacher_timeout,
                         preferred_model=preferred_model,
+                        image_bytes=image_att.get("bytes") if has_image else None,
+                        image_mime_type=image_att.get("mime_type") if has_image else None,
                     )
                     record_agent_llm_usage(
                         state,

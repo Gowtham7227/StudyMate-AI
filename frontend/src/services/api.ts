@@ -28,6 +28,8 @@ export interface TutorTurnRequest {
   active_topic_id?: string;
   audio_file_id?: string;
   synthesize_speech?: boolean;
+  image_base64?: string;
+  image_mime_type?: string;
 }
 
 export interface ContentBlock {
@@ -85,6 +87,65 @@ export interface AudioSectionMetadata {
   status: 'completed' | 'failed' | 'pending';
 }
 
+export interface CompanionSuggestedAction {
+  id: string;
+  label: string;
+  prompt: string;
+  action_type: string;
+  topic_id?: string;
+}
+
+export interface CompanionTurnContext {
+  ui_mode: 'explanation' | 'quiz' | 'evaluation' | 'remediation' | 'revision' | 'planning' | 'mentorship' | string;
+  active_topic_id?: string | null;
+  active_topic_name?: string | null;
+  has_image_attachment?: boolean;
+  proactive_followup?: string | null;
+  adaptive_recommendation?: AdaptiveQuizRecommendation | null;
+  suggested_actions?: CompanionSuggestedAction[];
+}
+
+export interface CompanionBriefResponse {
+  student_id: string;
+  student_nickname: string;
+  preferred_language: string;
+  greeting: string;
+  proactive_action: {
+    action_type: string;
+    topic_id?: string | null;
+    topic_title?: string | null;
+    recommended_difficulty?: string | null;
+    reason?: string | null;
+  };
+  pending_activity?: {
+    type: string;
+    session_id?: string | null;
+    quiz_id?: string | null;
+    question_id?: string | null;
+    topic_id?: string | null;
+    difficulty?: string | null;
+    question_preview?: string | null;
+  } | null;
+  adaptive_recommendation?: AdaptiveQuizRecommendation | null;
+  next_milestone?: {
+    topic_id: string;
+    scheduled_date?: string | null;
+  } | null;
+  knowledge_totals?: {
+    topics_started: number;
+    topics_strong: number;
+    topics_weak: number;
+    topics_revision_needed: number;
+    evaluated_questions: number;
+  };
+  recent_session?: {
+    session_id: string;
+    active_topic?: string | null;
+    active_subject?: string | null;
+  } | null;
+  suggested_prompts: CompanionSuggestedAction[];
+}
+
 export interface TutorTurnResponse {
   session_id: string;
   turn_id: string;
@@ -98,6 +159,9 @@ export interface TutorTurnResponse {
   performance_analysis?: Record<string, any>;
   audio_url?: string;
   audio_sections?: AudioSectionMetadata[];
+  active_topic_id?: string | null;
+  active_topic_name?: string | null;
+  companion_context?: CompanionTurnContext | null;
 }
 
 export interface RegisterStudentRequest {
@@ -1086,6 +1150,31 @@ export async function getLearnerPreferences(
   auth?: StudentAuthContext
 ): Promise<LearnerPreferences> {
   const response = await fetchWithAuth(`${BASE_URL}/progress/preferences`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+
+  return response.json();
+}
+
+export async function getTutorCompanionBrief(
+  auth?: StudentAuthContext,
+  activeTopicId?: string
+): Promise<CompanionBriefResponse> {
+  const url = activeTopicId
+    ? `${BASE_URL}/tutor/companion-brief?active_topic_id=${encodeURIComponent(activeTopicId)}`
+    : `${BASE_URL}/tutor/companion-brief`;
+  const response = await fetchWithAuth(url, {
     method: 'GET',
     auth,
     isJson: true,

@@ -1,0 +1,237 @@
+import React, { useState } from 'react';
+import {
+  CompanionBriefResponse,
+  CompanionSuggestedAction,
+  CompanionTurnContext,
+  TutorTurnResponse,
+} from '../services/api';
+
+export interface CompanionConversationMessage {
+  id: string;
+  role: 'student' | 'tutor';
+  text: string;
+  topicName?: string | null;
+  hasImage?: boolean;
+  uiMode?: string;
+}
+
+interface ProactiveTutorHeroProps {
+  studentName: string;
+  isTeluguUi: boolean;
+  brief: CompanionBriefResponse | null;
+  isAuthenticated: boolean;
+  activeTopicTitle: string | null;
+  onSelectSuggestion: (action: CompanionSuggestedAction) => void;
+}
+
+export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
+  studentName,
+  isTeluguUi,
+  brief,
+  isAuthenticated,
+  activeTopicTitle,
+  onSelectSuggestion,
+}) => {
+  const fallbackGreeting = isTeluguUi
+    ? `నమస్కారం ${studentName}! నేను మీ వ్యక్తిగత AI గురువును. మైక్‌తో మాట్లాడండి, ప్రశ్న టైప్ చేయండి లేదా పాఠ్యపుస్తకం ఫోటో అప్‌లోడ్ చేయండి.`
+    : `Hi ${studentName}, I'm your personal AI tutor. Speak naturally, ask by text, or snap a textbook photo to explore together.`;
+
+  const fallbackSuggestions: CompanionSuggestedAction[] = isTeluguUi
+    ? [
+        {
+          id: 'default_explain_te',
+          label: '📐 వర్గ సమీకరణాలు వివరించండి',
+          prompt: 'వర్గ సమీకరణాలు గురించి దశలవారీగా వివరించండి.',
+          action_type: 'explain',
+        },
+        {
+          id: 'default_quiz_te',
+          label: '❓ నాకు ఒక క్విజ్ ఇవ్వండి',
+          prompt: 'నా స్థాయికి తగిన ఒక క్విజ్ ప్రశ్న అడగండి.',
+          action_type: 'quiz',
+        },
+      ]
+    : [
+        {
+          id: 'default_explain_en',
+          label: activeTopicTitle ? `📖 Explain ${activeTopicTitle}` : '📐 Explain Quadratic Equations',
+          prompt: activeTopicTitle
+            ? `Explain ${activeTopicTitle} clearly with a worked example.`
+            : 'Explain Quadratic Equations clearly with a worked example.',
+          action_type: 'explain',
+        },
+        {
+          id: 'default_quiz_en',
+          label: activeTopicTitle ? `❓ Quiz me on ${activeTopicTitle}` : '❓ Give me an adaptive quiz',
+          prompt: activeTopicTitle ? `Quiz me on ${activeTopicTitle}.` : 'Quiz me!',
+          action_type: 'quiz',
+        },
+      ];
+
+  const greetingText = brief?.greeting || fallbackGreeting;
+  const prompts =
+    brief?.suggested_prompts && brief.suggested_prompts.length > 0
+      ? brief.suggested_prompts
+      : fallbackSuggestions;
+
+  return (
+    <div className="companion-hero" data-testid="proactive-tutor-banner">
+      <div className="companion-hero-top">
+        <div className="companion-avatar" aria-hidden="true">
+          🧑‍🏫
+        </div>
+        <div className="companion-hero-copy">
+          <div className="companion-presence-row">
+            <span className="companion-presence-badge">
+              {isTeluguUi ? '✨ మీ వ్యక్తిగత AI గురువు సిద్ధంగా ఉన్నారు' : '✨ Personal AI Tutor Ready'}
+            </span>
+            {brief?.pending_activity && (
+              <span className="companion-pending-pill" data-testid="pending-quiz-pill">
+                {isTeluguUi ? '⏳ పెండింగ్ క్విజ్ ఉంది' : '⏳ Unfinished Quiz Ready'}
+              </span>
+            )}
+            {!isAuthenticated && (
+              <span className="companion-demo-pill">
+                {isTeluguUi ? 'డెమో మోడ్' : 'Guest / Demo Mode'}
+              </span>
+            )}
+          </div>
+          <p className="companion-greeting-text">{greetingText}</p>
+        </div>
+      </div>
+
+      {brief?.pending_activity?.question_preview && (
+        <div className="companion-pending-preview">
+          <strong>{isTeluguUi ? 'గత ప్రశ్న:' : 'Previous question:'}</strong>{' '}
+          {brief.pending_activity.question_preview}
+        </div>
+      )}
+
+      <div className="companion-suggestion-chips" role="group" aria-label="Suggested learning actions">
+        {prompts.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            className="companion-chip-btn"
+            data-testid={`proactive-chip-${item.id}`}
+            onClick={() => onSelectSuggestion(item)}
+          >
+            {item.label}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
+interface ContextualLearningBarProps {
+  response: TutorTurnResponse;
+  isTeluguUi: boolean;
+  onQuickAnswer: (answerText: string) => Promise<void>;
+  onSelectFollowupAction: (action: CompanionSuggestedAction) => void;
+  isSubmitting?: boolean;
+}
+
+export const ContextualLearningBar: React.FC<ContextualLearningBarProps> = ({
+  response,
+  isTeluguUi,
+  onQuickAnswer,
+  onSelectFollowupAction,
+  isSubmitting = false,
+}) => {
+  const [quizAnswer, setQuizAnswer] = useState('');
+
+  const ctx: CompanionTurnContext | undefined | null = response.companion_context;
+  const inferredMode =
+    ctx?.ui_mode ||
+    (response.quiz_question
+      ? 'quiz'
+      : response.evaluation_result
+      ? response.evaluation_result.is_correct
+        ? 'evaluation'
+        : 'remediation'
+      : 'explanation');
+
+  const modeLabels: Record<string, { en: string; te: string }> = {
+    quiz: { en: '📝 Interactive Quiz Mode', te: '📝 ఇంటరాక్టివ్ క్విజ్' },
+    evaluation: { en: '🎯 Evaluation & Mastery Update', te: '🎯 మూల్యాంకనం' },
+    remediation: { en: '💡 Step-by-Step Remediation', te: '💡 కాన్సెప్ట్ పునశ్చరణ' },
+    revision: { en: '🔁 Guided Revision', te: '🔁 అభ్యాస పునశ్చరణ' },
+    planning: { en: '📅 Adaptive Study Plan', te: '📅 స్టడీ ప్లాన్' },
+    mentorship: { en: '🌟 Learning Check-In', te: '🌟 అభ్యాస మార్గదర్శకత్వం' },
+    explanation: { en: '📖 Visual & Concept Studio', te: '📖 భావన వివరణ' },
+  };
+  const modeInfo = modeLabels[inferredMode] || modeLabels.explanation;
+
+  const handleQuizSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const trimmed = quizAnswer.trim();
+    if (!trimmed || isSubmitting) return;
+    setQuizAnswer('');
+    await onQuickAnswer(trimmed);
+  };
+
+  return (
+    <div className="contextual-stage-footer" data-testid="contextual-learning-surface">
+      <div className="contextual-mode-bar">
+        <span className="companion-mode-pill" data-testid="companion-ui-mode">
+          {isTeluguUi ? modeInfo.te : modeInfo.en}
+        </span>
+        {ctx?.adaptive_recommendation?.difficulty && (
+          <span className="companion-diff-note" data-testid="turn-adaptive-note">
+            {isTeluguUi ? 'సూచించిన క్లిష్టత:' : 'Recommended difficulty:'}{' '}
+            <strong>{ctx.adaptive_recommendation.difficulty}</strong>
+          </span>
+        )}
+      </div>
+
+      {inferredMode === 'quiz' && response.quiz_question && (
+        <form onSubmit={handleQuizSubmit} className="quiz-quick-reply-form" data-testid="quiz-answer-form">
+          <input
+            type="text"
+            className="quiz-answer-input"
+            data-testid="quiz-quick-answer-input"
+            value={quizAnswer}
+            onChange={(e) => setQuizAnswer(e.target.value)}
+            placeholder={
+              isTeluguUi
+                ? 'మీ సమాధానం ఇక్కడ టైప్ చేయండి లేదా మైక్‌తో చెప్పండి...'
+                : 'Type your quiz answer here, speak, or attach your notebook solution...'
+            }
+            disabled={isSubmitting}
+          />
+          <button
+            type="submit"
+            className="btn btn-primary"
+            data-testid="quiz-quick-answer-submit"
+            disabled={!quizAnswer.trim() || isSubmitting}
+          >
+            {isTeluguUi ? 'సమాధానం పంపండి' : 'Submit Answer'}
+          </button>
+        </form>
+      )}
+
+      {ctx?.proactive_followup && (
+        <div className="proactive-followup-bar" data-testid="proactive-followup-bar">
+          <span className="followup-text">💡 {ctx.proactive_followup}</span>
+          {ctx.suggested_actions && ctx.suggested_actions.length > 0 && (
+            <div className="companion-suggestion-chips">
+              {ctx.suggested_actions.map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  className="companion-chip-btn"
+                  data-testid={`followup-chip-${act.id}`}
+                  onClick={() => onSelectFollowupAction(act)}
+                  disabled={isSubmitting}
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+    </div>
+  );
+};

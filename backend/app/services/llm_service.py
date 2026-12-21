@@ -119,6 +119,11 @@ class LLMService(ABC):
         """Whether this adapter safely supports per-call allowlisted `preferred_model` selection."""
         return False
 
+    @property
+    def supports_multimodal(self) -> bool:
+        """Whether this adapter safely accepts image bytes/mime_type alongside text prompts."""
+        return False
+
     @abstractmethod
     async def generate(
         self,
@@ -128,6 +133,8 @@ class LLMService(ABC):
         json_schema: Optional[Type[BaseModel]] = None,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
         preferred_model: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
     ) -> LLMResponse:
         """
         Generate completion from LLM with optional system instruction, JSON schema validation,
@@ -530,6 +537,23 @@ class GeminiAdapter(LLMService):
                 return [chosen] + [m for m in self.candidate_models if m != chosen]
         return list(self.candidate_models)
 
+    @property
+    def supports_multimodal(self) -> bool:
+        return True
+
+    def _build_generate_contents(
+        self,
+        prompt: str,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
+    ) -> Any:
+        """Build plain string or multimodal `[image_part, prompt]` payload for google-genai."""
+        if image_bytes and image_mime_type:
+            from google.genai import types
+            image_part = types.Part.from_bytes(data=image_bytes, mime_type=image_mime_type)
+            return [image_part, prompt]
+        return prompt
+
     def _sync_generate(
         self,
         model_name: str,
@@ -537,6 +561,8 @@ class GeminiAdapter(LLMService):
         system_instruction: Optional[str],
         temperature: float,
         json_schema: Optional[Type[BaseModel]],
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
     ) -> LLMResponse:
         """Synchronous generation execution with timing and token profiling."""
         config = self._build_generate_config(
@@ -544,11 +570,12 @@ class GeminiAdapter(LLMService):
             temperature=temperature,
             json_schema=json_schema,
         )
+        contents = self._build_generate_contents(prompt, image_bytes, image_mime_type)
 
         t0 = time.perf_counter()
         response = self._client.models.generate_content(
             model=model_name,
-            contents=prompt,
+            contents=contents,
             config=config,
         )
         latency_ms = (time.perf_counter() - t0) * 1000.0
@@ -587,6 +614,8 @@ class GeminiAdapter(LLMService):
         json_schema: Optional[Type[BaseModel]] = None,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
         preferred_model: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
     ) -> LLMResponse:
         """
         Generate response with automatic fallback through candidate models on failure.
@@ -607,6 +636,8 @@ class GeminiAdapter(LLMService):
                         system_instruction,
                         temperature,
                         json_schema,
+                        image_bytes,
+                        image_mime_type,
                     ),
                     timeout=timeout,
                 )
@@ -842,6 +873,8 @@ class MockStreamingLLMAdapter(LLMService):
         json_schema: Optional[Type[BaseModel]] = None,
         timeout: float = LLM_DEFAULT_TIMEOUT_SECONDS,
         preferred_model: Optional[str] = None,
+        image_bytes: Optional[bytes] = None,
+        image_mime_type: Optional[str] = None,
     ) -> LLMResponse:
         """Deterministic batch fallback matching existing LLMService contract."""
         self.generate_calls += 1
@@ -1033,10 +1066,12 @@ async def invoke_llm_generate(
     json_schema: Optional[Type[BaseModel]] = None,
     timeout: Optional[float] = None,
     preferred_model: Optional[str] = None,
+    image_bytes: Optional[bytes] = None,
+    image_mime_type: Optional[str] = None,
 ) -> LLMResponse:
     """
-    Invoke `llm_service.generate` passing `preferred_model` only when supported and selected,
-    preserving full backward compatibility with mock objects and custom test doubles.
+    Invoke `llm_service.generate` passing `preferred_model` and multimodal image payload
+    only when supported and selected, preserving backward compatibility with mocks.
     """
     kwargs: Dict[str, Any] = {
         "prompt": prompt,
@@ -1049,6 +1084,13 @@ async def invoke_llm_generate(
         kwargs["timeout"] = timeout
     if preferred_model and getattr(llm_service, "supports_model_routing", False) is True:
         kwargs["preferred_model"] = preferred_model
+    if (
+        image_bytes
+        and image_mime_type
+        and getattr(llm_service, "supports_multimodal", False) is True
+    ):
+        kwargs["image_bytes"] = image_bytes
+        kwargs["image_mime_type"] = image_mime_type
     return await llm_service.generate(**kwargs)
 
 
