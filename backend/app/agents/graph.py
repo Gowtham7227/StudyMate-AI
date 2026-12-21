@@ -54,7 +54,7 @@ def create_agent_graph(
     """
     # 1. Instantiate the 7 specialized agents
     orchestrator = MasterOrchestrator(llm_service, db_session=db_session)
-    planner = StudyPlanner(llm_service, db_session=db_session)
+    planner = StudyPlanner(llm_service)
     teacher = TeachingAgent(llm_service)
     quiz = QuizAgent(llm_service)
     evaluation = EvaluationAgent(llm_service)

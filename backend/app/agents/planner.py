@@ -92,10 +92,12 @@ class StudyPlanner:
 
     async def _build_structured_goal_preview(self, state: AgentState) -> None:
         """
-        Read-only curriculum alignment & milestone preview inside StudyPlanner.
-        Never mutates or flushes db_session during graph execution, avoiding SQLite write-lock
-        contention across concurrent async sessions; routes persist proposals at commit time.
+        Read-only milestone preview helper. When invoked inside create_agent_graph(),
+        MasterOrchestrator has already hydrated `_pending_goal_proposal` and `learning_goal_state`
+        so StudyPlanner never opens or touches db_session after orchestrator completes.
         """
+        if state.get("_pending_goal_proposal") is not None:
+            return
         student_id = state.get("student_id")
         if not self.db_session or not student_id:
             return

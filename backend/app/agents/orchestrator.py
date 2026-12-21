@@ -343,6 +343,13 @@ class MasterOrchestrator:
             if self.db_session and state.get("student_id") and state.get("knowledge_profile") is None:
                 await self._hydrate_knowledge_profile(state)
             await self._hydrate_goal_and_memory(state)
+            if goal_req["is_goal_request"] and self.db_session and state.get("student_id"):
+                await self._hydrate_goal_proposal_preview(
+                    state,
+                    goal_title=goal_req["goal_title"],
+                    target_days=goal_req["target_days"],
+                    msg=msg,
+                )
             record_agent_handoff(
                 state,
                 from_agent="orchestrator",
@@ -749,3 +756,84 @@ class MasterOrchestrator:
             learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
             previous_teaching_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
         )
+
+    async def _hydrate_goal_proposal_preview(
+        self,
+        state: AgentState,
+        *,
+        goal_title: str,
+        target_days: int,
+        msg: str,
+    ) -> None:
+        """
+        Compute read-only milestone preview in orchestrator BEFORE voice.py closes
+        orchestrator_db_session prior to downstream streaming nodes.
+        """
+        student_id = state.get("student_id")
+        if not self.db_session or not student_id:
+            return
+        try:
+            from datetime import datetime, timedelta, timezone
+            from sqlalchemy import select
+            from backend.app.db.models.student import Student
+
+            student = (
+                await self.db_session.execute(select(Student).where(Student.id == student_id))
+            ).scalar_one_or_none()
+            if student is None:
+                return
+            subject, topics = await AutonomousGoalService._find_aligned_topics_for_goal(
+                self.db_session,
+                student,
+                explicit_topic_id=state.get("active_topic_id"),
+                topic_hint=state.get("active_topic_name") or msg or goal_title,
+            )
+            if not subject or not topics:
+                return
+
+            ref_now = datetime.now(timezone.utc)
+            bounded_days = max(1, min(90, int(target_days or 7)))
+            milestones_preview = [
+                {
+                    "sequence_order": idx,
+                    "topic_id": t.id,
+                    "topic_title": t.chapter_title,
+                    "target_completion_date": (
+                        ref_now + timedelta(days=max(1, round((bounded_days * idx) / len(topics))))
+                    )
+                    .date()
+                    .isoformat(),
+                    "is_completed": False,
+                }
+                for idx, t in enumerate(topics, start=1)
+            ]
+            state["learning_goal"] = goal_title
+            state["learning_objectives"] = [m["topic_title"] for m in milestones_preview]
+            state["_pending_goal_proposal"] = {
+                "title": goal_title,
+                "target_days": bounded_days,
+                "explicit_topic_id": state.get("active_topic_id"),
+                "topic_hint": state.get("active_topic_name") or msg,
+                "auto_confirm": bool(state.get("_goal_auto_confirm", False)),
+            }
+            if not isinstance(state.get("learning_goal_state"), dict):
+                state["learning_goal_state"] = {
+                    "plan_id": "proposed",
+                    "subject_id": subject.id,
+                    "title": goal_title,
+                    "status": "paused",
+                    "awaiting_confirmation": True,
+                    "completed_milestones": 0,
+                    "total_milestones": len(milestones_preview),
+                    "milestones": milestones_preview,
+                }
+            record_autonomous_decision(
+                state,
+                agent_name="orchestrator",
+                decision="proposed_learning_goal",
+                reason="Prepared curriculum-aligned learning milestones awaiting student confirmation",
+                evidence=f"milestones={len(milestones_preview)}",
+                requires_consent=True,
+            )
+        except Exception:
+            return
