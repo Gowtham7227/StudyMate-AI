@@ -794,6 +794,18 @@ async def execute_tutor_turn(
         correlation_id=req_corr_id,
         trace_id=req_trace_id,
     )
+    self_eval_trace = (result_state.get("tutor_self_evaluation") or {}).get("trace")
+    if isinstance(self_eval_trace, dict):
+        from backend.app.services.teaching_intelligence_service import (
+            record_teaching_intelligence_telemetry,
+        )
+
+        record_teaching_intelligence_telemetry(
+            telemetry_sink,
+            self_eval_trace,
+            correlation_id=req_corr_id,
+            trace_id=req_trace_id,
+        )
 
     # If topic was dynamically resolved by MasterOrchestrator, link it
     resolved_tid = result_state.get("active_topic_id")
@@ -1264,6 +1276,8 @@ async def execute_tutor_turn(
                         misconception=eval_res.get("misconception"),
                         misconception_resolved=bool(ev_ok and ev_sc >= 0.8),
                         understanding_check_passed=bool(ev_ok and ev_sc >= 0.7),
+                        retention_verified=bool(is_rev_due and ev_ok),
+                        mastery_delta=round(float(new_mastery) - float(current_mastery), 3),
                         now=now,
                     )
                 except Exception:

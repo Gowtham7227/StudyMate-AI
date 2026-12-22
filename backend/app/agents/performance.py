@@ -188,6 +188,9 @@ class PerformanceAnalyst:
             learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
             effective_strategies=rel_mem.get("effective_strategies"),
             ineffective_strategies=rel_mem.get("ineffective_strategies"),
+            strategy_stats=rel_mem.get("strategy_stats"),
+            concept_id=state.get("active_topic_id"),
+            is_revision_due=bool(state.get("is_revision_due")),
         )
         state["tutor_self_evaluation"] = self_eval
         state["teaching_strategy"] = self_eval["recommended_strategy"]

@@ -25,13 +25,10 @@ from backend.app.db.models.student import Student
 from backend.app.db.models.study_plan import StudyMilestone, StudyPlan
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.knowledge_profile_service import KnowledgeProfileService
-
-# Ordered distinct pedagogical strategies so TeachingAgent adapts when a student stays confused
-TEACHING_STRATEGIES: Tuple[str, ...] = (
-    "standard_conceptual",
-    "analogical_realworld",
-    "worked_example_scaffold",
-    "socratic_micro_check",
+from backend.app.services.teaching_intelligence_service import (
+    TEACHING_STRATEGIES,
+    build_phase_h_strategy_directive,
+    select_adaptive_teaching_strategy,
 )
 
 # Bounded in-memory strategy cache per (student_id, session_id) avoiding any DB schema or latency column abuse
@@ -186,140 +183,35 @@ def select_next_teaching_strategy(
     learning_preferences: Optional[Dict[str, Any]] = None,
     effective_strategies: Optional[List[str]] = None,
     ineffective_strategies: Optional[List[str]] = None,
+    strategy_stats: Optional[Dict[str, Dict[str, Any]]] = None,
+    concept_id: Optional[str] = None,
+    is_revision_due: bool = False,
 ) -> Dict[str, Any]:
     """
-    Deterministic Tutor Self-Evaluation & Strategy Switching.
-
-    Never picks the exact same strategy again when confusion, wrong answer, or
-    repeated misconceptions indicate the prior explanation did not land, and prefers
-    strategies with verified cross-session student effectiveness.
+    Deterministic Tutor Self-Evaluation & Strategy Switching delegating to Phase H
+    evidence-driven `select_adaptive_teaching_strategy`.
     """
-    eval_incorrect = bool(
-        isinstance(eval_result, dict)
-        and (not eval_result.get("is_correct", True) or float(eval_result.get("score", 1.0) or 0.0) < 0.6)
+    return select_adaptive_teaching_strategy(
+        previous_strategy=previous_strategy,
+        confusion_detected=confusion_detected,
+        loop_count=loop_count,
+        eval_result=eval_result,
+        repeated_misconception_count=repeated_misconception_count,
+        learning_preferences=learning_preferences,
+        effective_strategies=effective_strategies,
+        ineffective_strategies=ineffective_strategies,
+        strategy_stats=strategy_stats,
+        concept_id=concept_id,
+        is_revision_due=is_revision_due,
     )
-    struggle_signal = bool(
-        confusion_detected
-        or eval_incorrect
-        or loop_count >= 1
-        or repeated_misconception_count >= 2
-    )
-
-    prefs = learning_preferences or {}
-    pref_style = str(prefs.get("explanation_style") or prefs.get("preferred_style") or "").lower()
-    proven_good = [s for s in (effective_strategies or []) if s in TEACHING_STRATEGIES]
-    proven_bad = {s for s in (ineffective_strategies or []) if s in TEACHING_STRATEGIES}
-
-    prev = previous_strategy if previous_strategy in TEACHING_STRATEGIES else None
-    if prev is None and loop_count >= 1:
-        # Prior turn used default explanation before hitting remediation loop
-        prev = "standard_conceptual"
-
-    if struggle_signal:
-        candidates = [
-            s for s in proven_good
-            if s != prev and s not in proven_bad
-        ]
-        if candidates:
-            next_strategy = candidates[0]
-            reason = (
-                f"Switching from '{prev or 'standard_conceptual'}' to verified effective strategy '{next_strategy}' "
-                "based on prior student evidence"
-            )
-        elif prev is not None:
-            idx = TEACHING_STRATEGIES.index(prev)
-            ordered_cycle = [
-                TEACHING_STRATEGIES[(idx + offset) % len(TEACHING_STRATEGIES)]
-                for offset in range(1, len(TEACHING_STRATEGIES))
-            ]
-            fresh_cycle = [s for s in ordered_cycle if s not in proven_bad]
-            next_strategy = (fresh_cycle or ordered_cycle)[0]
-            # Avoid wrapping straight back to standard when student still confused on 2nd attempt
-            if next_strategy == "standard_conceptual":
-                next_strategy = "socratic_micro_check"
-            reason = (
-                f"Switching strategy from '{prev}' to '{next_strategy}' because prior explanation did not resolve confusion"
-                if confusion_detected
-                else f"Switching strategy from '{prev}' to '{next_strategy}' after incorrect response or repeated mistake"
-            )
-        else:
-            default_cand = "analogical_realworld" if "visual" in pref_style or "example" not in pref_style else "worked_example_scaffold"
-            if default_cand in proven_bad:
-                alt = next((s for s in TEACHING_STRATEGIES if s not in proven_bad and s != "standard_conceptual"), "socratic_micro_check")
-                next_strategy = alt
-            else:
-                next_strategy = default_cand
-            reason = f"Adopting adaptive strategy '{next_strategy}' to address confusion or repeated misconception"
-        return {
-            "effectiveness": "needs_strategy_switch",
-            "confusion_detected": bool(confusion_detected or eval_incorrect),
-            "previous_strategy": prev or "standard_conceptual",
-            "recommended_strategy": next_strategy,
-            "switched": True,
-            "include_understanding_check": True,
-            "reason": reason,
-        }
-
-    # No current confusion: honor proven effective strategy if available and not ineffective
-    if proven_good:
-        chosen = proven_good[0]
-        return {
-            "effectiveness": "effective",
-            "confusion_detected": False,
-            "previous_strategy": prev,
-            "recommended_strategy": chosen,
-            "switched": bool(prev and prev != chosen and prev in proven_bad),
-            "include_understanding_check": True,
-            "reason": f"Selecting verified effective teaching strategy '{chosen}' from student evidence",
-        }
-
-    if "step" in pref_style or "worked" in pref_style:
-        initial = "worked_example_scaffold"
-    elif "visual" in pref_style or "analog" in pref_style:
-        initial = "analogical_realworld"
-    elif "socratic" in pref_style:
-        initial = "socratic_micro_check"
-    else:
-        initial = "standard_conceptual"
-
-    if initial in proven_bad:
-        initial = next((s for s in TEACHING_STRATEGIES if s not in proven_bad), "worked_example_scaffold")
-
-    return {
-        "effectiveness": "untested" if not eval_result else "effective",
-        "confusion_detected": False,
-        "previous_strategy": prev,
-        "recommended_strategy": initial,
-        "switched": False,
-        "include_understanding_check": True,
-        "reason": "Using preferred baseline instructional strategy with end-of-explanation check",
-    }
 
 
 def build_strategy_directive(strategy: str, *, include_understanding_check: bool = True) -> str:
     """Build concise pedagogical instructions corresponding to the selected teaching strategy."""
-    directives = {
-        "standard_conceptual": (
-            "Strategy: STANDARD CONCEPTUAL — Give a crisp definition, state the verified rule/formula, "
-            "and illustrate with one clear example."
-        ),
-        "analogical_realworld": (
-            "Strategy: ANALOGICAL & INTUITIVE — Do NOT repeat textbook wording. Start with an everyday "
-            "real-world analogy the student can visualize, then map it step-by-step to the concept."
-        ),
-        "worked_example_scaffold": (
-            "Strategy: WORKED-EXAMPLE SCAFFOLD — Walk through one concrete numbered problem line-by-line, "
-            "highlighting why each step follows from the previous step, before generalizing."
-        ),
-        "socratic_micro_check": (
-            "Strategy: SOCRATIC MICRO-SCAFFOLD — Keep explanation to 2-3 short lines focused on the exact "
-            "sticking point, then ask ONE gentle guiding sub-question to check understanding."
-        ),
-    }
-    base = directives.get(strategy, directives["standard_conceptual"])
-    if include_understanding_check and strategy != "socratic_micro_check":
-        base += " End with a 1-sentence understanding check before moving to the next concept."
-    return base
+    return build_phase_h_strategy_directive(
+        strategy,
+        include_understanding_check=include_understanding_check,
+    )
 
 
 class AutonomousGoalService:
@@ -1015,6 +907,7 @@ def retrieve_relevant_student_memory(
         "personal_memories": safe_personal,
         "effective_strategies": eff_strategies,
         "ineffective_strategies": ineff_strategies,
+        "strategy_stats": s_intel.get("strategy_stats") or {},
         "recommended_effective_strategy": s_intel.get("recommended_effective_strategy"),
         "learning_pace": s_intel.get("learning_pace"),
         "preferred_modality": s_intel.get("preferred_modality"),

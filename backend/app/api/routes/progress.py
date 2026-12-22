@@ -685,3 +685,81 @@ async def delete_personal_teacher_memory(
         )
     await session.commit()
     return {"status": "deleted", "memory_id": memory_id}
+
+
+@router.get("/teaching-intelligence")
+async def get_teaching_intelligence(
+    topic_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Return strictly student-scoped teaching effectiveness breakdown, selected strategy
+    explainability, and explicit runtime governance boundaries (0 LLM calls).
+    """
+    from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+    from backend.app.services.teaching_intelligence_service import (
+        RUNTIME_ADAPTATION_POLICY,
+        QuizQualityIntelligenceService,
+        select_adaptive_teaching_strategy,
+    )
+
+    if topic_id:
+        aligned = await CurriculumService.validate_topic_alignment(
+            session=session, student_id=current_student.id, topic_id=topic_id
+        )
+        if not aligned:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Topic does not belong to student's syllabus.",
+            )
+
+    intel = await PersonalTeacherMemoryService.get_strategy_intelligence(
+        session, student_id=current_student.id, topic_id=topic_id
+    )
+    decision = select_adaptive_teaching_strategy(
+        previous_strategy=intel.get("last_delivered_strategy"),
+        effective_strategies=[
+            e["strategy"] for e in (intel.get("effective_strategies") or []) if e.get("strategy")
+        ],
+        ineffective_strategies=intel.get("ineffective_strategies"),
+        strategy_stats=intel.get("strategy_stats"),
+        concept_id=topic_id,
+    )
+    quiz_quality = (
+        await QuizQualityIntelligenceService.analyze_topic_quiz_quality(
+            session, topic_id=topic_id
+        )
+        if topic_id
+        else None
+    )
+    return {
+        "student_id": current_student.id,
+        "topic_id": topic_id,
+        "strategy_intelligence": intel,
+        "next_strategy_explanation": decision.get("trace"),
+        "quiz_quality_signal": quiz_quality,
+        "governance_policy": {
+            "allowed_runtime_adaptations": list(RUNTIME_ADAPTATION_POLICY["allowed_runtime_adaptations"]),
+            "prohibited_autonomous_changes": list(RUNTIME_ADAPTATION_POLICY["prohibited_autonomous_changes"]),
+        },
+    }
+
+
+@router.get("/quiz-intelligence")
+async def get_quiz_quality_intelligence(
+    limit: int = 8,
+    _current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Read-only anonymized multi-student quiz quality diagnostics (minimum 3-student
+    threshold per topic; never reveals cross-student answers or identities).
+    """
+    from backend.app.services.teaching_intelligence_service import (
+        QuizQualityIntelligenceService,
+    )
+
+    return await QuizQualityIntelligenceService.analyze_system_quiz_intelligence(
+        session, limit=limit
+    )

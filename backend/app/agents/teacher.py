@@ -326,6 +326,9 @@ class TeachingAgent:
                 learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
                 effective_strategies=rel_mem.get("effective_strategies"),
                 ineffective_strategies=rel_mem.get("ineffective_strategies"),
+                strategy_stats=rel_mem.get("strategy_stats"),
+                concept_id=state.get("active_topic_id"),
+                is_revision_due=bool(state.get("is_revision_due")),
             )
         selected_strategy = str(self_eval.get("recommended_strategy") or "standard_conceptual")
         state["tutor_self_evaluation"] = self_eval
@@ -344,13 +347,13 @@ class TeachingAgent:
             teaching_method = "standard"
             understanding_signal = "untested"
 
-        if self_eval.get("switched"):
+        if self_eval.get("switched") or self_eval.get("decision_type") == "avoid_overreaction_retain":
             record_autonomous_decision(
                 state,
                 agent_name="teaching_agent",
-                decision="switch_teaching_strategy",
-                reason=str(self_eval.get("reason") or f"Switched to {selected_strategy}"),
-                evidence=f"prev={self_eval.get('previous_strategy')},next={selected_strategy}",
+                decision=str(self_eval.get("decision_type") or "switch_teaching_strategy"),
+                reason=str(self_eval.get("reason") or f"Selected {selected_strategy}"),
+                evidence=f"prev={self_eval.get('previous_strategy')},next={selected_strategy},n={self_eval.get('evidence_count', 0)}",
                 requires_consent=False,
             )
 

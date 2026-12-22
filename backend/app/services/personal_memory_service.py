@@ -36,6 +36,9 @@ from backend.app.db.models.personal_memory import (
 from backend.app.db.models.quiz import Quiz
 from backend.app.db.session import get_session_dialect_name
 from backend.app.services.observability import redact_sensitive_text
+from backend.app.services.teaching_intelligence_service import (
+    compute_strategy_evidence_metrics,
+)
 
 DEFAULT_CONTINUITY_TTL_DAYS = 90
 DEFAULT_DIFFICULTY_TTL_DAYS = 60
@@ -48,6 +51,9 @@ _STRATEGY_TO_MODALITY: Dict[str, str] = {
     "analogical_realworld": "analogies_and_examples",
     "worked_example_scaffold": "worked_examples",
     "socratic_micro_check": "socratic_dialogue",
+    "guided_practice": "guided_practice",
+    "misconception_repair": "misconception_targeted",
+    "revision_reinforcement": "spaced_reinforcement",
 }
 
 _MODALITY_LABELS_EN: Dict[str, str] = {
@@ -55,6 +61,9 @@ _MODALITY_LABELS_EN: Dict[str, str] = {
     "analogies_and_examples": "everyday analogies & examples",
     "worked_examples": "step-by-step worked examples",
     "socratic_dialogue": "guided step-by-step Socratic questions",
+    "guided_practice": "scaffolded guided practice",
+    "misconception_targeted": "targeted misconception correction",
+    "spaced_reinforcement": "spaced revision reinforcement",
     "diagrams": "visual step-by-step diagrams",
 }
 
@@ -63,6 +72,9 @@ _MODALITY_LABELS_TE: Dict[str, str] = {
     "analogies_and_examples": "నిజజీవిత ఉదాహరణలు & పోలికలు",
     "worked_examples": "దశలవారీ సాధించిన ఉదాహరణలు",
     "socratic_dialogue": "సూచనలతో కూడిన ప్రశ్నోత్తర విధానం",
+    "guided_practice": "మార్గదర్శక అభ్యాసం",
+    "misconception_targeted": "అపోహ సవరణ విధానం",
+    "spaced_reinforcement": "పునశ్చరణ బలోపేతం",
     "diagrams": "దృశ్యమాన రేఖాచిత్రాలు",
 }
 
@@ -71,6 +83,9 @@ _STRATEGY_LABELS_EN: Dict[str, str] = {
     "analogical_realworld": "real-world analogies & intuitive examples",
     "worked_example_scaffold": "step-by-step worked examples",
     "socratic_micro_check": "guided Socratic step checks",
+    "guided_practice": "guided scaffolded practice",
+    "misconception_repair": "targeted misconception repair",
+    "revision_reinforcement": "spaced revision reinforcement",
 }
 
 _STRATEGY_LABELS_TE: Dict[str, str] = {
@@ -78,6 +93,9 @@ _STRATEGY_LABELS_TE: Dict[str, str] = {
     "analogical_realworld": "నిజజీవిత ఉదాహరణలతో వివరణ",
     "worked_example_scaffold": "దశలవారీ ఉదాహరణ సాధన",
     "socratic_micro_check": "సూచనలతో కూడిన దశలవారీ ప్రశ్నలు",
+    "guided_practice": "సహాయక దశలవారీ అభ్యాసం",
+    "misconception_repair": "తప్పుల సవరణ అభ్యాసం",
+    "revision_reinforcement": "పునశ్చరణ బలోపేతం",
 }
 
 
@@ -297,6 +315,8 @@ class PersonalTeacherMemoryService:
         meta = _safe_json_loads(existing.metadata_json) if existing is not None else {}
         meta["last_delivered_at"] = ref_now.isoformat()
         meta["understanding_check_pending"] = bool(understanding_check_pending)
+        if attempts == 0:
+            meta["learning_stage"] = "explanation_delivered"
 
         strat_row = await cls.upsert_memory(
             session,
@@ -372,11 +392,14 @@ class PersonalTeacherMemoryService:
         misconception: Optional[str] = None,
         misconception_resolved: bool = False,
         understanding_check_passed: Optional[bool] = None,
+        retention_verified: bool = False,
+        mastery_delta: Optional[float] = None,
         now: Optional[datetime] = None,
     ) -> Optional[StudentLearningMemory]:
         """
         Update strategy effectiveness ONLY from real post-explanation student evidence
-        (quiz evaluations, understanding checks, remediation outcomes, misconception reduction).
+        (quiz evaluations, understanding checks, remediation outcomes, misconception reduction,
+        and retention checks), distinguishing delivered vs understood vs demonstrated vs retained.
         """
         ref_now = _ensure_utc(now) or datetime.now(timezone.utc)
         topic_scope = topic_id or "global"
@@ -429,19 +452,27 @@ class PersonalTeacherMemoryService:
         attempts = prev_attempts + 1
         successes = prev_success + (1 if verified_positive else 0)
         failures = prev_fail + (0 if verified_positive else 1)
-        rate = successes / float(attempts)
 
-        if attempts == 1:
-            ev_status = "effective" if verified_positive else "ineffective"
-            conf = 0.45 if verified_positive else 0.35
-        else:
-            if rate >= 0.67:
-                ev_status = "effective"
-            elif rate >= 0.4:
-                ev_status = "mixed"
-            else:
-                ev_status = "ineffective"
-            conf = min(0.95, round(0.45 + 0.12 * attempts, 3))
+        recent_outcomes = [
+            float(x) for x in (prev_meta.get("recent_outcomes") or [])[-5:] if isinstance(x, (int, float))
+        ]
+        recent_outcomes.append(1.0 if verified_positive else 0.0)
+        consec_fail = 0 if verified_positive else int(prev_meta.get("consecutive_failures") or 0) + 1
+        ret_hits = int(prev_meta.get("retention_hits") or 0) + (1 if (retention_verified and verified_positive) else 0)
+        misc_red = int(prev_meta.get("misconception_reduction_count") or 0) + (1 if misconception_resolved else 0)
+
+        metrics = compute_strategy_evidence_metrics(
+            attempts=attempts,
+            successes=successes,
+            failures=failures,
+            recent_outcomes=recent_outcomes,
+            consecutive_failures=consec_fail,
+            retention_hits=ret_hits,
+            misconception_reduction_count=misc_red,
+            mastery_delta=mastery_delta,
+        )
+        ev_status = metrics["evidence_status"]
+        conf = metrics["confidence_score"]
 
         t_label = _sanitize_text(topic_title or "current topic", 80)
         s_label = _STRATEGY_LABELS_EN.get(resolved_strategy, resolved_strategy.replace("_", " "))
@@ -449,6 +480,14 @@ class PersonalTeacherMemoryService:
         prev_meta["last_verified_score"] = round(float(score), 3)
         prev_meta["misconception_resolved"] = bool(misconception_resolved)
         prev_meta["understanding_check_passed"] = verified_positive
+        prev_meta["recent_outcomes"] = recent_outcomes
+        prev_meta["consecutive_failures"] = consec_fail
+        prev_meta["retention_hits"] = ret_hits
+        prev_meta["misconception_reduction_count"] = misc_red
+        prev_meta["learning_stage"] = metrics["learning_stage"]
+        prev_meta["weighted_effectiveness"] = metrics["weighted_effectiveness"]
+        if mastery_delta is not None:
+            prev_meta["mastery_delta"] = round(float(mastery_delta), 3)
 
         updated_strat = await cls.upsert_memory(
             session,
@@ -458,8 +497,8 @@ class PersonalTeacherMemoryService:
             topic_id=topic_id,
             title=f"Teaching approach for {t_label}: {s_label}",
             summary=(
-                f"Evidence shows {s_label} worked well on {t_label} ({successes}/{attempts} checks passed)."
-                if ev_status == "effective"
+                f"Evidence shows {s_label} worked well on {t_label} ({successes}/{attempts} checks passed; stage={metrics['learning_stage']})."
+                if ev_status in ("effective", "verified")
                 else f"{s_label} yielded {successes}/{attempts} verified passes on {t_label}; adapt approach."
             ),
             strategy_name=resolved_strategy,
@@ -697,12 +736,26 @@ class PersonalTeacherMemoryService:
         last_delivered_strategy = ranked_pool[0].strategy_name if ranked_pool else None
         effective_list: List[Dict[str, Any]] = []
         ineffective_names: List[str] = []
+        strategy_stats: Dict[str, Dict[str, Any]] = {}
 
         for r in ranked_pool:
             att = int(r.attempt_count or 0)
             succ = int(r.success_count or 0)
-            rate = round(succ / float(att), 3) if att > 0 else 0.0
-            if r.evidence_status == "effective" and att >= 1:
+            fail = int(r.failure_count or 0)
+            rmeta = _safe_json_loads(r.metadata_json)
+            metrics = compute_strategy_evidence_metrics(
+                attempts=att,
+                successes=succ,
+                failures=fail,
+                recent_outcomes=rmeta.get("recent_outcomes"),
+                consecutive_failures=int(rmeta.get("consecutive_failures") or 0),
+                retention_hits=int(rmeta.get("retention_hits") or 0),
+                misconception_reduction_count=int(rmeta.get("misconception_reduction_count") or 0),
+                mastery_delta=rmeta.get("mastery_delta"),
+            )
+            strategy_stats[r.strategy_name] = metrics
+            rate = metrics["weighted_effectiveness"]
+            if r.evidence_status in ("effective", "verified") and att >= 1:
                 effective_list.append(
                     {
                         "strategy": r.strategy_name,
@@ -710,12 +763,19 @@ class PersonalTeacherMemoryService:
                         "attempts": att,
                         "successes": succ,
                         "success_rate": rate,
+                        "confidence": metrics["confidence_score"],
+                        "learning_stage": metrics["learning_stage"],
                         "verified": att >= MIN_VERIFIED_STRATEGY_OBSERVATIONS,
                     }
                 )
-            elif r.evidence_status in ("ineffective", "mixed") and int(r.failure_count or 0) >= 1:
-                if r.strategy_name and r.strategy_name not in ineffective_names:
-                    ineffective_names.append(r.strategy_name)
+            elif r.evidence_status in ("ineffective", "mixed") and (fail >= 1 or int(rmeta.get("consecutive_failures") or 0) >= 2):
+                if (
+                    att >= MIN_VERIFIED_STRATEGY_OBSERVATIONS
+                    or succ == 0
+                    or int(rmeta.get("consecutive_failures") or 0) >= 2
+                ):
+                    if r.strategy_name and r.strategy_name not in ineffective_names:
+                        ineffective_names.append(r.strategy_name)
 
         effective_list.sort(
             key=lambda x: (1 if x["verified"] else 0, x["success_rate"], x["attempts"]),
@@ -727,14 +787,30 @@ class PersonalTeacherMemoryService:
             for r in strat_rows:
                 att = int(r.attempt_count or 0)
                 succ = int(r.success_count or 0)
-                if r.evidence_status == "effective" and att >= MIN_VERIFIED_STRATEGY_OBSERVATIONS and r.strategy_name not in ineffective_names:
+                if (
+                    r.evidence_status in ("effective", "verified")
+                    and att >= MIN_VERIFIED_STRATEGY_OBSERVATIONS
+                    and r.strategy_name not in ineffective_names
+                ):
+                    rmeta = _safe_json_loads(r.metadata_json)
+                    metrics = compute_strategy_evidence_metrics(
+                        attempts=att,
+                        successes=succ,
+                        failures=int(r.failure_count or 0),
+                        recent_outcomes=rmeta.get("recent_outcomes"),
+                        consecutive_failures=int(rmeta.get("consecutive_failures") or 0),
+                    )
+                    if r.strategy_name not in strategy_stats:
+                        strategy_stats[r.strategy_name] = metrics
                     effective_list.append(
                         {
                             "strategy": r.strategy_name,
                             "modality": r.modality,
                             "attempts": att,
                             "successes": succ,
-                            "success_rate": round(succ / float(att), 3),
+                            "success_rate": metrics["weighted_effectiveness"],
+                            "confidence": metrics["confidence_score"],
+                            "learning_stage": metrics["learning_stage"],
                             "verified": True,
                         }
                     )
@@ -756,6 +832,7 @@ class PersonalTeacherMemoryService:
             "recommended_effective_strategy": recommended_strategy,
             "effective_strategies": effective_list[:3],
             "ineffective_strategies": ineffective_names[:3],
+            "strategy_stats": strategy_stats,
             "learning_pace": pace_val,
             "preferred_modality": preferred_mod,
             "continuity_anchor": serialize_learning_memory(anchor_row, now=ref_now) if anchor_row else None,
