@@ -533,3 +533,31 @@ def format_recent_conversation_context(
             snippet = snippet[: max_chars_per_msg - 3].rstrip() + "..."
         lines.append(f"- {role_label}: {snippet}")
     return "Recent Conversation Continuity:\n" + "\n".join(lines) + "\n"
+
+
+def format_personal_teacher_context(
+    state: AgentState,
+    agent_role: str,
+    *,
+    max_lines: int = 4,
+) -> str:
+    """
+    Format a strictly bounded, role-specific persistent memory slice for the
+    specified agent without injecting raw answers, transcripts, or irrelevant context.
+    """
+    rel_mem = state.get("relevant_memory")
+    if not isinstance(rel_mem, dict):
+        return ""
+    slices = rel_mem.get("agent_slices") or {}
+    raw_lines = slices.get(agent_role) or []
+    lines = [
+        f"- {str(item).strip()[:180]}"
+        for item in raw_lines[:max_lines]
+        if isinstance(item, str) and item.strip()
+    ]
+    cont = rel_mem.get("continuity_context")
+    if agent_role == "teaching_agent" and isinstance(cont, dict) and cont.get("continuity_reason"):
+        lines.append(f"- Resumed continuity mode: {cont['continuity_reason']} (build on prior session cleanly)")
+    if not lines:
+        return ""
+    return f"Personal Teacher Context ({agent_role}):\n" + "\n".join(lines) + "\n"

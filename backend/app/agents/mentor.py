@@ -4,6 +4,7 @@ from backend.app.agents.state import (
     AgentState,
     WorkflowType,
     format_compact_knowledge_signals,
+    format_personal_teacher_context,
     record_agent_handoff,
     record_agent_trace,
 )
@@ -311,6 +312,7 @@ class StudentMentor:
         resolved_praise = ""
         if resolved_misc:
             resolved_praise = f"\nAcknowledge and celebrate that the student successfully resolved: {resolved_misc[0].get('title', 'a previous tricky concept')}!\n"
+        mentor_personal_ctx = format_personal_teacher_context(state, "student_mentor", max_lines=3)
 
         if wf == WorkflowType.PROGRESS_CHECK.value:
             perf = state.get("performance_analysis") or {}
@@ -332,6 +334,7 @@ class StudentMentor:
                 f"{goal_line}"
                 f"Language: {lang}.\n"
                 f"{knowledge_signals}"
+                f"{mentor_personal_ctx}"
                 f"{resolved_praise}\n"
                 f"Directives:\n"
                 f"1. Explain this score warmly and encouragingly in 2-3 sentences.\n"
@@ -348,6 +351,7 @@ class StudentMentor:
         else:
             prompt = (
                 f"Mentorship request for {name}, a {tier} grade {grade} student. "
+                f"{mentor_personal_ctx}"
                 f"Student message: {state.get('user_message', 'I feel stressed about exams')}. "
                 f"Provide reassuring, uplifting guidance with 1 concrete study habit tip in {lang}."
             )

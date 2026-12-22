@@ -54,6 +54,7 @@ def test_revision_chain_validation_rejects_corrupted_graphs():
         "0001_initial_schema",
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
+        "0004_personal_teacher_memory",
     ]
 
     # Checksum stability across repeated property evaluations
@@ -177,10 +178,16 @@ async def test_concurrent_migration_runner_prevents_duplicates(tmp_path):
         "0001_initial_schema",
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
+        "0004_personal_teacher_memory",
     ]
 
     applied, pending = await check_migration_status(target_engine=eng)
-    assert applied == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
+    assert applied == [
+        "0001_initial_schema",
+        "0002_portable_indexes_and_triggers",
+        "0003_autonomous_learning_runtime",
+        "0004_personal_teacher_memory",
+    ]
     assert pending == []
 
     await eng.dispose()
@@ -274,7 +281,12 @@ async def test_existing_compatible_database_without_history_upgrades_safely(tmp_
         )
 
     ran = await run_migrations(target_engine=eng)
-    assert ran == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
+    assert ran == [
+        "0001_initial_schema",
+        "0002_portable_indexes_and_triggers",
+        "0003_autonomous_learning_runtime",
+        "0004_personal_teacher_memory",
+    ]
 
     async with eng.connect() as conn:
         await conn.run_sync(verify_schema_parity)

@@ -74,6 +74,12 @@ REMEDIATION_REGEX = re.compile(
 )
 REMEDIATION_TELUGU = ["బలహీన", "తప్పు చేస్తున్న", "పునశ్చరణ", "సందేహం నివృత్తి", "అర్థం కాలేదు", "డౌట్ క్లియర్"]
 
+CONTINUITY_RESUME_REGEX = re.compile(
+    r"^\s*(?:let'?s\s+)?(?:continue|resume|pick\s+up\s+where\s+(?:we|i)\s+left\s+off|where\s+did\s+we\s+(?:stop|leave\s+off)|what\s+were\s+we\s+(?:studying|learning)|keep\s+going)\b[\s!?.]*$",
+    re.IGNORECASE,
+)
+CONTINUITY_RESUME_TELUGU = ["కొనసాగిద్దాం", "కొనసాగించు", "ఎక్కడ ఆపాం", "మళ్ళీ అక్కడి నుండి"]
+
 class MasterOrchestrator:
     """
     Master Orchestrator Agent:
@@ -262,6 +268,108 @@ class MasterOrchestrator:
                     agent_name="orchestrator",
                     outcome="goal_confirmed",
                     handoff_reason="Queued proposed learning goal activation upon explicit student consent",
+                )
+                return state
+
+        # 2.8 Cross-Session Continuity Restoration (e.g. "Let's continue." after days away)
+        is_continuity_resume = bool(
+            CONTINUITY_RESUME_REGEX.match(msg) or any(t in msg_lower for t in CONTINUITY_RESUME_TELUGU)
+        )
+        if is_continuity_resume and self.db_session and state.get("student_id"):
+            await self._hydrate_knowledge_profile(state)
+            await self._hydrate_goal_and_memory(state)
+            try:
+                from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+                cont = await PersonalTeacherMemoryService.resolve_cross_session_continuity(
+                    self.db_session,
+                    student_id=state["student_id"],
+                    knowledge_profile=state.get("knowledge_profile"),
+                    goal_summary=state.get("learning_goal_state"),
+                )
+            except Exception:
+                cont = {"has_continuity": False}
+
+            if cont.get("has_continuity") and cont.get("target_topic_id"):
+                tid = cont["target_topic_id"]
+                topic_obj = await CurriculumService.get_topic_by_id(self.db_session, tid)
+                if topic_obj is not None:
+                    state["active_topic_id"] = topic_obj.id
+                    state["active_topic_name"] = topic_obj.chapter_title
+                    state["curriculum_topic_id"] = topic_obj.id
+                    state["curriculum_topic_title"] = topic_obj.chapter_title
+                    state["curriculum_resolution_status"] = "continuity_restored"
+                    state["verified_formulas_json"] = topic_obj.verified_formulas_json
+                    state["learning_objectives_json"] = topic_obj.learning_objectives_json
+                    state["curriculum_context"] = {
+                        "source_board": topic_obj.source.board_or_state if topic_obj.source else None,
+                        "textbook_edition": topic_obj.source.textbook_edition if topic_obj.source else None,
+                    }
+                    # Re-hydrate profile & memory scoped to the restored topic
+                    await self._hydrate_knowledge_profile(state)
+                    await self._hydrate_goal_and_memory(state, continuity_context=cont)
+
+                if cont.get("recommended_effective_strategy") and not state.get("teaching_strategy"):
+                    state["teaching_strategy"] = cont["recommended_effective_strategy"]
+
+                pref_wf = cont.get("preferred_workflow") or WorkflowType.DIRECT_TEACHING.value
+                if pref_wf == WorkflowType.STUDY_PLANNING.value:
+                    wf = WorkflowType.STUDY_PLANNING.value
+                    target_node = "study_planner"
+                elif pref_wf == WorkflowType.QUIZ_GENERATION.value:
+                    wf = WorkflowType.QUIZ_GENERATION.value
+                    target_node = "quiz_agent"
+                elif pref_wf == WorkflowType.CONCEPT_REMEDIATION.value:
+                    wf = WorkflowType.CONCEPT_REMEDIATION.value
+                    target_node = "performance_analyst"
+                else:
+                    wf = WorkflowType.DIRECT_TEACHING.value
+                    target_node = "teaching_agent"
+
+                state["workflow"] = wf
+                state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS.get(wf, 1)
+                if wf in (WorkflowType.QUIZ_GENERATION.value, WorkflowType.CONCEPT_REMEDIATION.value):
+                    student_ctx = state.get("student_context") or {}
+                    rec, _, _ = await AdaptiveLearningEngine.recommend_for_quiz(
+                        self.db_session,
+                        student_id=state.get("student_id"),
+                        student_context=student_ctx,
+                        explicit_topic_id=state.get("active_topic_id"),
+                        active_topic_id=state.get("active_topic_id"),
+                        active_topic_name=state.get("active_topic_name"),
+                        knowledge_profile=state.get("knowledge_profile"),
+                        workflow=wf,
+                        loop_count=int(state.get("loop_count", 0) or 0),
+                        weak_concepts=state.get("weak_concepts"),
+                        active_misconceptions=state.get("active_misconceptions"),
+                        performance_analysis=state.get("performance_analysis"),
+                        allow_personalized_topic_selection=False,
+                        language=student_ctx.get("preferred_language", "te-IN"),
+                    )
+                    state["adaptive_recommendation"] = rec.to_dict()
+                    state["recommended_difficulty"] = rec.difficulty
+
+                record_autonomous_decision(
+                    state,
+                    agent_name="orchestrator",
+                    decision="resumed_cross_session_continuity",
+                    reason=f"Restored student learning continuity cleanly ({cont.get('continuity_reason')})",
+                    evidence=f"topic_id={tid}",
+                    requires_consent=False,
+                )
+                record_agent_handoff(
+                    state,
+                    from_agent="orchestrator",
+                    to_agent=target_node,
+                    action="resume_cross_session_learning",
+                    reason=f"Cross-session continuity restored -> {wf}",
+                    goal_topic_id=tid,
+                )
+                record_agent_trace(
+                    state=state,
+                    agent_name="orchestrator",
+                    outcome="routed_cross_session_continuity",
+                    handoff_reason=f"Resumed prior learning context ({cont.get('continuity_reason')}) -> {wf}",
                 )
                 return state
 
@@ -728,10 +836,15 @@ class MasterOrchestrator:
                 "Knowledge profile hydration skipped cleanly: %s", type(exc).__name__
             )
 
-    async def _hydrate_goal_and_memory(self, state: AgentState) -> None:
+    async def _hydrate_goal_and_memory(
+        self,
+        state: AgentState,
+        *,
+        continuity_context: Optional[Dict[str, Any]] = None,
+    ) -> None:
         """
         Hydrate active StudyPlan/milestone progress and bounded relevant student memory
-        into AgentState without raw PII or extra LLM calls.
+        into AgentState without raw PII or extra LLM calls (strictly read-only).
         """
         student_id = state.get("student_id")
         goal_summary = state.get("learning_goal_state")
@@ -750,6 +863,8 @@ class MasterOrchestrator:
                 goal_summary = None
 
         pending_tasks_compact: list = []
+        personal_memories: list = []
+        strategy_intel: Dict[str, Any] = {}
         last_activity: Optional[Dict[str, Any]] = None
         if self.db_session and student_id:
             try:
@@ -770,6 +885,27 @@ class MasterOrchestrator:
             except Exception:
                 pending_tasks_compact = []
 
+            try:
+                from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+                personal_memories = await PersonalTeacherMemoryService.retrieve_relevant_memories(
+                    self.db_session,
+                    student_id=student_id,
+                    topic_id=state.get("active_topic_id"),
+                    query=state.get("user_message"),
+                    limit=5,
+                )
+                strategy_intel = await PersonalTeacherMemoryService.get_strategy_intelligence(
+                    self.db_session,
+                    student_id=student_id,
+                    topic_id=state.get("active_topic_id"),
+                )
+                if not state.get("previous_teaching_strategy") and strategy_intel.get("last_delivered_strategy"):
+                    state["previous_teaching_strategy"] = strategy_intel["last_delivered_strategy"]
+            except Exception:
+                personal_memories = []
+                strategy_intel = {}
+
         if state.get("active_topic_id") or state.get("active_topic_name"):
             last_activity = {
                 "topic_id": state.get("active_topic_id"),
@@ -785,6 +921,9 @@ class MasterOrchestrator:
             previous_teaching_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
             pending_tasks=pending_tasks_compact,
             last_meaningful_activity=last_activity,
+            personal_memories=personal_memories,
+            strategy_intelligence=strategy_intel,
+            continuity_context=continuity_context,
         )
 
     @staticmethod

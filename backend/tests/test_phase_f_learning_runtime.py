@@ -582,7 +582,7 @@ async def test_migration_0003_schema_parity(tmp_path):
     db_file = tmp_path / "mig_0003.db"
     eng = create_async_engine(f"sqlite+aiosqlite:///{db_file}", connect_args={"check_same_thread": False})
     ran = await run_migrations(target_engine=eng)
-    assert ran == [
+    assert ran[:3] == [
         "0001_initial_schema",
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",

@@ -3256,6 +3256,32 @@ body {
   cursor: pointer;
 }
 
+.companion-continuity-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem;
+  padding: 0.55rem 0.85rem;
+  margin-bottom: 0.65rem;
+  border-radius: 10px;
+  background: rgba(79, 70, 229, 0.06);
+  border: 1px solid rgba(79, 70, 229, 0.16);
+}
+
+.companion-continuity-points {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.45rem 0.9rem;
+  font-size: 0.82rem;
+  color: #1e293b;
+}
+
+.companion-continuity-gain {
+  color: #047857;
+  font-weight: 500;
+}
+
 @media (max-width: 640px) {
   .companion-composer-row,
   .quiz-quick-reply-form {

@@ -160,6 +160,18 @@ export interface ProactiveLearningTask {
   difficulty?: string | null;
 }
 
+export interface CompanionContinuitySummary {
+  last_learned_topic?: string | null;
+  unfinished_activity?: string | null;
+  attention_concept?: string | null;
+  helpful_strategy?: string | null;
+  helpful_strategy_label?: string | null;
+  improvement_highlight?: string | null;
+  recommended_reason?: string | null;
+  learning_pace?: string | null;
+  continue_prompt?: string | null;
+}
+
 export interface CompanionBriefResponse {
   student_id: string;
   student_nickname: string;
@@ -188,6 +200,7 @@ export interface CompanionBriefResponse {
   } | null;
   active_goal?: LearningGoalSummary | null;
   proactive_tasks?: ProactiveLearningTask[];
+  continuity_summary?: CompanionContinuitySummary | null;
   knowledge_totals?: {
     topics_started: number;
     topics_strong: number;

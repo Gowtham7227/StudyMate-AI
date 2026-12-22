@@ -401,4 +401,79 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(screen.queryByTestId('proactive-task-tsk_weak_2')).not.toBeInTheDocument();
     });
   });
+
+  it('displays cross-session continuity summary and resumes with Let us continue', async () => {
+    const token = makeValidJwt('std_g_cont');
+    localStorage.setItem('tutor_access_token', token);
+    localStorage.setItem('tutor_csrf_token', 'csrf_g_1');
+    localStorage.setItem(
+      'tutor_student_profile',
+      JSON.stringify({
+        id: 'std_g_cont',
+        nickname: 'Ananya',
+        educationLevel: 'school',
+        gradeOrYear: 10,
+        preferredLanguage: 'en-IN',
+      })
+    );
+
+    vi.spyOn(api, 'getTutorCompanionBrief').mockResolvedValueOnce({
+      student_id: 'std_g_cont',
+      student_nickname: 'Ananya',
+      preferred_language: 'en-IN',
+      greeting: 'Welcome back, Ananya!',
+      proactive_action: {
+        action_type: 'weak_topic_practice',
+        topic_id: 'top_math_10_quad',
+        topic_title: 'Quadratic Equations',
+      },
+      continuity_summary: {
+        last_learned_topic: 'Quadratic Equations',
+        attention_concept: 'Sign errors in discriminant',
+        helpful_strategy: 'worked_example_scaffold',
+        helpful_strategy_label: 'step-by-step worked examples',
+        improvement_highlight: 'You showed measurable improvement in Linear Equations.',
+        continue_prompt: "Let's continue.",
+      },
+      suggested_prompts: [],
+    });
+
+    const turnSpy = vi.spyOn(api, 'executeTutorTurn').mockResolvedValueOnce({
+      session_id: 'sess_g_1',
+      turn_id: 'turn_g_1',
+      workflow: 'CONCEPT_REMEDIATION',
+      active_agent: 'teaching_agent',
+      response_text: 'Picking up right from Quadratic Equations step by step.',
+      active_topic_id: 'top_math_10_quad',
+      active_topic_name: 'Quadratic Equations',
+      companion_context: {
+        ui_mode: 'remediation',
+        teaching_strategy: 'worked_example_scaffold',
+        proactive_followup: 'Ready for a quick check?',
+        suggested_actions: [],
+      },
+    });
+
+    render(<VoicePipelineApp />);
+
+    await waitFor(() => {
+      const strip = screen.getByTestId('companion-continuity-strip');
+      expect(strip).toBeInTheDocument();
+      expect(strip).toHaveTextContent('Quadratic Equations');
+      expect(strip).toHaveTextContent('step-by-step worked examples');
+      expect(strip).toHaveTextContent('Linear Equations');
+    });
+
+    fireEvent.click(screen.getByTestId('continuity-resume-btn'));
+
+    await waitFor(() => {
+      expect(turnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          user_message: "Let's continue.",
+          active_topic_id: 'top_math_10_quad',
+        }),
+        expect.objectContaining({ token })
+      );
+    });
+  });
 });

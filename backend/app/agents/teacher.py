@@ -11,6 +11,7 @@ from langchain_core.runnables import RunnableConfig
 from backend.app.agents.state import (
     AgentState,
     format_compact_knowledge_signals,
+    format_personal_teacher_context,
     format_recent_conversation_context,
     record_agent_handoff,
     record_agent_trace,
@@ -314,6 +315,7 @@ class TeachingAgent:
             [int(m.get("occurrence_count", 1) or 1) for m in active_miscs] or [0]
         )
         self_eval = state.get("tutor_self_evaluation")
+        rel_mem = state.get("relevant_memory") or {}
         if not isinstance(self_eval, dict):
             self_eval = select_next_teaching_strategy(
                 previous_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
@@ -322,6 +324,8 @@ class TeachingAgent:
                 eval_result=eval_result,
                 repeated_misconception_count=rep_misc_count,
                 learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
+                effective_strategies=rel_mem.get("effective_strategies"),
+                ineffective_strategies=rel_mem.get("ineffective_strategies"),
             )
         selected_strategy = str(self_eval.get("recommended_strategy") or "standard_conceptual")
         state["tutor_self_evaluation"] = self_eval
@@ -407,6 +411,8 @@ class TeachingAgent:
         kp_context = f"\n{knowledge_signals}" if knowledge_signals else ""
         recent_context = format_recent_conversation_context(state)
         history_block = f"\n{recent_context}" if recent_context else ""
+        personal_teacher_ctx = format_personal_teacher_context(state, "teaching_agent")
+        personal_block = f"\n{personal_teacher_ctx}" if personal_teacher_ctx else ""
 
         image_att = state.get("image_attachment")
         has_image = isinstance(image_att, dict) and bool(image_att.get("bytes")) and bool(image_att.get("mime_type"))
@@ -430,6 +436,7 @@ class TeachingAgent:
                 f"Pedagogical Adaptation: {strategy_directive}\n"
                 f"{pref_context}"
                 f"{kp_context}"
+                f"{personal_block}"
                 f"{history_block}"
                 f"{image_note}\n"
                 f"Guidelines:\n"
@@ -451,6 +458,7 @@ class TeachingAgent:
                 f"{misc_context}"
                 f"{pref_context}"
                 f"{kp_context}"
+                f"{personal_block}"
                 f"{history_block}"
                 f"{image_note}\n"
                 f"Structure your response with clear headings, intuition, display LaTeX equations ($$...$$), "

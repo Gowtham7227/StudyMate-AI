@@ -10,6 +10,7 @@ from backend.app.db.models.progress import LearningProgress
 from backend.app.db.models.learner_memory import StudentMisconception, LearnerPreference
 from backend.app.db.models.rate_limit import RateLimitRecord
 from backend.app.db.models.learning_runtime import LearningEvent, LearningTask
+from backend.app.db.models.personal_memory import StudentLearningMemory
 
 __all__ = [
     "Base",
@@ -38,4 +39,5 @@ __all__ = [
     "RateLimitRecord",
     "LearningEvent",
     "LearningTask",
+    "StudentLearningMemory",
 ]

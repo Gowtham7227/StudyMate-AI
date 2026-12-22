@@ -202,10 +202,20 @@ async def test_migration_runner_applies_once_and_preserves_data(tmp_path):
 
     applied, pending = await check_migration_status(target_engine=eng)
     assert applied == []
-    assert pending == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
+    assert pending == [
+        "0001_initial_schema",
+        "0002_portable_indexes_and_triggers",
+        "0003_autonomous_learning_runtime",
+        "0004_personal_teacher_memory",
+    ]
 
     ran = await run_migrations(target_engine=eng)
-    assert ran == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
+    assert ran == [
+        "0001_initial_schema",
+        "0002_portable_indexes_and_triggers",
+        "0003_autonomous_learning_runtime",
+        "0004_personal_teacher_memory",
+    ]
 
     # Insert sample record and confirm re-running migrations is a safe no-op preserving data
     async with eng.begin() as conn:
@@ -217,7 +227,7 @@ async def test_migration_runner_applies_once_and_preserves_data(tmp_path):
             )
         )
         cur = await get_current_revision(conn)
-        assert cur == "0003_autonomous_learning_runtime"
+        assert cur == "0004_personal_teacher_memory"
 
     ran_again = await run_migrations(target_engine=eng)
     assert ran_again == []

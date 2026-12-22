@@ -174,10 +174,11 @@ class PerformanceAnalyst:
         state["weak_concepts"] = weak
         state["performance_analysis"] = analysis
 
-        # Phase E: Self-evaluation & autonomous next-action contract (0 LLM calls)
+        # Phase E/G: Self-evaluation & autonomous next-action contract (0 LLM calls)
         rep_misc_count = max(
             [int(m.get("occurrence_count", 1) or 1) for m in (state.get("active_misconceptions") or [])] or [0]
         )
+        rel_mem = state.get("relevant_memory") or {}
         self_eval = select_next_teaching_strategy(
             previous_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
             confusion_detected=detect_confusion_signal(state.get("user_message")),
@@ -185,6 +186,8 @@ class PerformanceAnalyst:
             eval_result=eval_result,
             repeated_misconception_count=rep_misc_count,
             learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
+            effective_strategies=rel_mem.get("effective_strategies"),
+            ineffective_strategies=rel_mem.get("ineffective_strategies"),
         )
         state["tutor_self_evaluation"] = self_eval
         state["teaching_strategy"] = self_eval["recommended_strategy"]

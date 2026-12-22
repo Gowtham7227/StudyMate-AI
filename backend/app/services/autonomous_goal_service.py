@@ -184,12 +184,15 @@ def select_next_teaching_strategy(
     eval_result: Optional[Dict[str, Any]] = None,
     repeated_misconception_count: int = 0,
     learning_preferences: Optional[Dict[str, Any]] = None,
+    effective_strategies: Optional[List[str]] = None,
+    ineffective_strategies: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
     """
     Deterministic Tutor Self-Evaluation & Strategy Switching.
 
     Never picks the exact same strategy again when confusion, wrong answer, or
-    repeated misconceptions indicate the prior explanation did not land.
+    repeated misconceptions indicate the prior explanation did not land, and prefers
+    strategies with verified cross-session student effectiveness.
     """
     eval_incorrect = bool(
         isinstance(eval_result, dict)
@@ -204,6 +207,8 @@ def select_next_teaching_strategy(
 
     prefs = learning_preferences or {}
     pref_style = str(prefs.get("explanation_style") or prefs.get("preferred_style") or "").lower()
+    proven_good = [s for s in (effective_strategies or []) if s in TEACHING_STRATEGIES]
+    proven_bad = {s for s in (ineffective_strategies or []) if s in TEACHING_STRATEGIES}
 
     prev = previous_strategy if previous_strategy in TEACHING_STRATEGIES else None
     if prev is None and loop_count >= 1:
@@ -211,9 +216,24 @@ def select_next_teaching_strategy(
         prev = "standard_conceptual"
 
     if struggle_signal:
-        if prev is not None:
+        candidates = [
+            s for s in proven_good
+            if s != prev and s not in proven_bad
+        ]
+        if candidates:
+            next_strategy = candidates[0]
+            reason = (
+                f"Switching from '{prev or 'standard_conceptual'}' to verified effective strategy '{next_strategy}' "
+                "based on prior student evidence"
+            )
+        elif prev is not None:
             idx = TEACHING_STRATEGIES.index(prev)
-            next_strategy = TEACHING_STRATEGIES[(idx + 1) % len(TEACHING_STRATEGIES)]
+            ordered_cycle = [
+                TEACHING_STRATEGIES[(idx + offset) % len(TEACHING_STRATEGIES)]
+                for offset in range(1, len(TEACHING_STRATEGIES))
+            ]
+            fresh_cycle = [s for s in ordered_cycle if s not in proven_bad]
+            next_strategy = (fresh_cycle or ordered_cycle)[0]
             # Avoid wrapping straight back to standard when student still confused on 2nd attempt
             if next_strategy == "standard_conceptual":
                 next_strategy = "socratic_micro_check"
@@ -223,7 +243,12 @@ def select_next_teaching_strategy(
                 else f"Switching strategy from '{prev}' to '{next_strategy}' after incorrect response or repeated mistake"
             )
         else:
-            next_strategy = "analogical_realworld" if "visual" in pref_style or "example" not in pref_style else "worked_example_scaffold"
+            default_cand = "analogical_realworld" if "visual" in pref_style or "example" not in pref_style else "worked_example_scaffold"
+            if default_cand in proven_bad:
+                alt = next((s for s in TEACHING_STRATEGIES if s not in proven_bad and s != "standard_conceptual"), "socratic_micro_check")
+                next_strategy = alt
+            else:
+                next_strategy = default_cand
             reason = f"Adopting adaptive strategy '{next_strategy}' to address confusion or repeated misconception"
         return {
             "effectiveness": "needs_strategy_switch",
@@ -235,7 +260,19 @@ def select_next_teaching_strategy(
             "reason": reason,
         }
 
-    # No confusion / fresh explanation
+    # No current confusion: honor proven effective strategy if available and not ineffective
+    if proven_good:
+        chosen = proven_good[0]
+        return {
+            "effectiveness": "effective",
+            "confusion_detected": False,
+            "previous_strategy": prev,
+            "recommended_strategy": chosen,
+            "switched": bool(prev and prev != chosen and prev in proven_bad),
+            "include_understanding_check": True,
+            "reason": f"Selecting verified effective teaching strategy '{chosen}' from student evidence",
+        }
+
     if "step" in pref_style or "worked" in pref_style:
         initial = "worked_example_scaffold"
     elif "visual" in pref_style or "analog" in pref_style:
@@ -244,6 +281,9 @@ def select_next_teaching_strategy(
         initial = "socratic_micro_check"
     else:
         initial = "standard_conceptual"
+
+    if initial in proven_bad:
+        initial = next((s for s in TEACHING_STRATEGIES if s not in proven_bad), "worked_example_scaffold")
 
     return {
         "effectiveness": "untested" if not eval_result else "effective",
@@ -841,6 +881,9 @@ def retrieve_relevant_student_memory(
     previous_teaching_strategy: Optional[str] = None,
     pending_tasks: Optional[List[Dict[str, Any]]] = None,
     last_meaningful_activity: Optional[Dict[str, Any]] = None,
+    personal_memories: Optional[List[Dict[str, Any]]] = None,
+    strategy_intelligence: Optional[Dict[str, Any]] = None,
+    continuity_context: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Assemble a strictly bounded, privacy-safe relevant memory slice for agent execution.
@@ -864,6 +907,14 @@ def retrieve_relevant_student_memory(
         for s in (kp.get("strong_topics") or [])[:3]
         if s.get("topic_id")
     ]
+    improving = [
+        {
+            "topic_id": im.get("topic_id"),
+            "topic_title": im.get("topic_title"),
+        }
+        for im in (kp.get("improving_topics") or [])[:2]
+        if im.get("topic_id")
+    ]
     misc_source = active_misconceptions or (kp.get("repeated_misconceptions") or [])
     safe_miscs = [
         {
@@ -884,8 +935,69 @@ def retrieve_relevant_student_memory(
         for t in (pending_tasks or [])[:3]
         if isinstance(t, dict) and t.get("task_id")
     ]
+    safe_personal = [
+        {
+            "memory_id": m.get("memory_id"),
+            "memory_type": m.get("memory_type"),
+            "topic_id": m.get("topic_id"),
+            "title": str(m.get("title") or "")[:100],
+            "summary": str(m.get("summary") or "")[:180],
+            "evidence_status": m.get("evidence_status"),
+            "strategy_name": m.get("strategy_name"),
+        }
+        for m in (personal_memories or [])[:4]
+        if isinstance(m, dict) and m.get("summary")
+    ]
+    s_intel = strategy_intelligence or {}
+    eff_strategies = [
+        x.get("strategy")
+        for x in (s_intel.get("effective_strategies") or [])
+        if isinstance(x, dict) and x.get("strategy")
+    ]
+    ineff_strategies = [
+        s for s in (s_intel.get("ineffective_strategies") or []) if isinstance(s, str)
+    ]
+    anchor = s_intel.get("continuity_anchor") if isinstance(s_intel.get("continuity_anchor"), dict) else None
     prefs = learning_preferences or {}
     focus_ms = (goal_summary or {}).get("focus_milestone") or (goal_summary or {}).get("next_milestone")
+
+    # Role-specific bounded memory slices so each of the 7 agents receives only what it needs
+    agent_slices: Dict[str, List[str]] = {
+        "teaching_agent": [],
+        "quiz_agent": [],
+        "evaluation_agent": [],
+        "study_planner": [],
+        "student_mentor": [],
+    }
+    if anchor and anchor.get("summary"):
+        agent_slices["teaching_agent"].append(f"Continuity: {str(anchor['summary'])[:150]}")
+    if eff_strategies:
+        agent_slices["teaching_agent"].append(f"Effective strategies observed: {', '.join(eff_strategies[:2])}")
+    if ineff_strategies:
+        agent_slices["teaching_agent"].append(f"Avoid repeating ineffective approach: {', '.join(ineff_strategies[:2])}")
+    if s_intel.get("learning_pace"):
+        agent_slices["teaching_agent"].append(f"Observed learning pace: {s_intel['learning_pace']}")
+        agent_slices["study_planner"].append(f"Observed learning pace: {s_intel['learning_pace']}")
+    if s_intel.get("preferred_modality"):
+        agent_slices["teaching_agent"].append(f"Proven helpful modality: {s_intel['preferred_modality']}")
+    for m in safe_personal:
+        if m.get("memory_type") in ("learning_difficulty", "student_note"):
+            agent_slices["teaching_agent"].append(m["summary"])
+            agent_slices["evaluation_agent"].append(f"Prior recurring difficulty note: {m['summary']}")
+            agent_slices["quiz_agent"].append(f"Target practice area: {m['summary']}")
+    if strong:
+        strong_names = ", ".join(str(s.get("topic_title") or "") for s in strong[:2] if s.get("topic_title"))
+        if strong_names:
+            agent_slices["quiz_agent"].append(f"Already strong in: {strong_names} (focus questions on unresolved concepts)")
+            agent_slices["teaching_agent"].append(f"Skip re-teaching mastered basics in: {strong_names}")
+            agent_slices["student_mentor"].append(f"Mastered strength: {strong_names}")
+    if improving:
+        imp_names = ", ".join(str(im.get("topic_title") or "") for im in improving if im.get("topic_title"))
+        if imp_names:
+            agent_slices["student_mentor"].append(f"Measurable recent improvement in: {imp_names}")
+    if safe_tasks:
+        agent_slices["study_planner"].append(f"Pending runtime focus task: {safe_tasks[0].get('task_type')}")
+
     return {
         "active_goal_title": (goal_summary or {}).get("title"),
         "active_goal_status": (goal_summary or {}).get("status"),
@@ -896,12 +1008,22 @@ def retrieve_relevant_student_memory(
         "next_milestone_topic_title": focus_ms.get("topic_title") if isinstance(focus_ms, dict) else None,
         "weak_topics": weak,
         "strong_topics": strong,
+        "improving_topics": improving,
         "active_misconceptions": safe_miscs,
         "pending_tasks": safe_tasks,
         "last_meaningful_activity": last_meaningful_activity,
+        "personal_memories": safe_personal,
+        "effective_strategies": eff_strategies,
+        "ineffective_strategies": ineff_strategies,
+        "recommended_effective_strategy": s_intel.get("recommended_effective_strategy"),
+        "learning_pace": s_intel.get("learning_pace"),
+        "preferred_modality": s_intel.get("preferred_modality"),
+        "continuity_anchor": anchor,
+        "continuity_context": continuity_context,
+        "agent_slices": agent_slices,
         "preferred_language": prefs.get("preferred_language"),
         "preferred_style": prefs.get("explanation_style") or prefs.get("preferred_style"),
-        "previous_teaching_strategy": previous_teaching_strategy,
+        "previous_teaching_strategy": previous_teaching_strategy or s_intel.get("last_delivered_strategy"),
     }
 
 

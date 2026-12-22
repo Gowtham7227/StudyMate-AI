@@ -1,6 +1,12 @@
 from typing import Optional, Dict, Any
 from pydantic import BaseModel, Field
-from backend.app.agents.state import AgentState, WorkflowType, record_agent_handoff, record_agent_trace
+from backend.app.agents.state import (
+    AgentState,
+    WorkflowType,
+    format_personal_teacher_context,
+    record_agent_handoff,
+    record_agent_trace,
+)
 from backend.app.schemas.educational_content import ContentBlock
 from backend.app.services.adaptive_learning_engine import (
     compute_adaptive_quiz_recommendation,
@@ -144,6 +150,7 @@ class QuizAgent:
         if focus_concept:
             misc_focus = f"\nTargeted Diagnostic Focus (test student's understanding against known misconception): {focus_concept}\n"
         adaptive_note = adaptive_rec.get("internal_explanation", "")
+        personal_ctx = format_personal_teacher_context(state, "quiz_agent")
 
         prompt = (
             f"Generate one syllabus-grounded quiz question for a {tier} grade {grade} student ({stream}).\n"
@@ -153,7 +160,8 @@ class QuizAgent:
             f"Target Difficulty: {target_diff} (strictly match this deterministic difficulty).\n"
             f"Adaptive Calibration Context: {adaptive_note}\n"
             f"Language: {lang}.\n"
-            f"{misc_focus}\n"
+            f"{misc_focus}"
+            f"{personal_ctx}\n"
             "Format the question with LaTeX math ($...$) if it contains equations. "
             "Provide natural speech text for voice synthesis without raw LaTeX."
         )

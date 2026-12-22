@@ -974,6 +974,29 @@ async def execute_tutor_turn(
             session.id,
             result_state.get("teaching_strategy"),
         )
+        # Persist teaching delivery as 'untested' only when TeachingAgent actually taught (never assume understanding)
+        executed_agents = {
+            h.get("agent")
+            for h in (result_state.get("agent_execution_history") or [])
+            if isinstance(h, dict)
+        }
+        if "teaching_agent" in executed_agents and result_state.get("teaching_strategy"):
+            try:
+                from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+                await PersonalTeacherMemoryService.record_teaching_delivery(
+                    db,
+                    student_id=current_student.id,
+                    strategy_name=str(result_state["teaching_strategy"]),
+                    topic_id=topic.id if topic else result_state.get("active_topic_id"),
+                    topic_title=topic.chapter_title if topic else result_state.get("active_topic_name"),
+                    goal_title=(result_state.get("learning_goal_state") or {}).get("title")
+                    or result_state.get("learning_goal"),
+                    understanding_check_pending=True,
+                    now=now,
+                )
+            except Exception:
+                pass
         turn = ConversationTurn(
             id=turn_id,
             session_id=session.id,
@@ -1222,6 +1245,27 @@ async def execute_tutor_turn(
                             payload={"topic_title": result_state.get("active_topic_name")},
                             now=now,
                         )
+                except Exception:
+                    pass
+                try:
+                    from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+                    ev_ok = bool(eval_res.get("is_correct", False))
+                    ev_sc = float(eval_res.get("score", 0.0))
+                    await PersonalTeacherMemoryService.record_teaching_effectiveness_observation(
+                        db,
+                        student_id=current_student.id,
+                        topic_id=target_topic_id,
+                        topic_title=result_state.get("active_topic_name"),
+                        strategy_name=result_state.get("previous_teaching_strategy")
+                        or result_state.get("teaching_strategy"),
+                        is_correct=ev_ok,
+                        score=ev_sc,
+                        misconception=eval_res.get("misconception"),
+                        misconception_resolved=bool(ev_ok and ev_sc >= 0.8),
+                        understanding_check_passed=bool(ev_ok and ev_sc >= 0.7),
+                        now=now,
+                    )
                 except Exception:
                     pass
 

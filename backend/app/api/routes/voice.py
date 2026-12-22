@@ -1250,6 +1250,27 @@ async def commit_evaluation_and_memory_atomic(
                                     )
                                 except Exception:
                                     pass
+                                try:
+                                    from backend.app.services.personal_memory_service import (
+                                        PersonalTeacherMemoryService,
+                                    )
+
+                                    ev_ok = bool(eval_res.get("is_correct", False))
+                                    ev_sc = float(eval_res.get("score", 0.0))
+                                    await PersonalTeacherMemoryService.record_teaching_effectiveness_observation(
+                                        session,
+                                        student_id=student_id,
+                                        topic_id=target_topic_id,
+                                        topic_title=topic_row.chapter_title,
+                                        is_correct=ev_ok,
+                                        score=ev_sc,
+                                        misconception=eval_res.get("misconception"),
+                                        misconception_resolved=bool(ev_ok and ev_sc >= 0.8),
+                                        understanding_check_passed=bool(ev_ok and ev_sc >= 0.7),
+                                        now=now,
+                                    )
+                                except Exception:
+                                    pass
 
                     return remediation_limit_reached
                 except IntegrityError as integrity_err:

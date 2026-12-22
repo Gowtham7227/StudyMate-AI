@@ -151,6 +151,54 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
         </div>
       )}
 
+      {brief?.continuity_summary && (
+        <div className="companion-continuity-strip" data-testid="companion-continuity-strip">
+          <div className="companion-continuity-points">
+            {brief.continuity_summary.last_learned_topic && (
+              <span>
+                🕒 {isTeluguUi ? 'మునుపటి అంశం:' : 'Previously studied:'}{' '}
+                <strong>{brief.continuity_summary.last_learned_topic}</strong>
+              </span>
+            )}
+            {brief.continuity_summary.attention_concept && (
+              <span>
+                🎯 {isTeluguUi ? 'దృష్టి పెట్టాల్సింది:' : 'Needs attention:'}{' '}
+                <strong>{brief.continuity_summary.attention_concept}</strong>
+              </span>
+            )}
+            {brief.continuity_summary.helpful_strategy_label && (
+              <span>
+                ✨ {isTeluguUi ? 'సహాయపడిన విధానం:' : 'Helpful approach:'}{' '}
+                <strong>{brief.continuity_summary.helpful_strategy_label}</strong>
+              </span>
+            )}
+            {brief.continuity_summary.improvement_highlight && (
+              <span className="companion-continuity-gain">
+                📈 {brief.continuity_summary.improvement_highlight}
+              </span>
+            )}
+          </div>
+          <button
+            type="button"
+            className="companion-task-start-btn"
+            data-testid="continuity-resume-btn"
+            onClick={() =>
+              onSelectSuggestion({
+                id: 'continuity_resume',
+                label: isTeluguUi ? 'కొనసాగిద్దాం' : "Let's continue",
+                prompt:
+                  brief.continuity_summary?.continue_prompt ||
+                  (isTeluguUi ? 'కొనసాగిద్దాం.' : "Let's continue."),
+                action_type: 'continuity',
+                topic_id: brief.proactive_action?.topic_id || undefined,
+              })
+            }
+          >
+            {isTeluguUi ? 'కొనసాగిద్దాం' : "Let's continue"}
+          </button>
+        </div>
+      )}
+
       {brief?.proactive_tasks && brief.proactive_tasks.length > 0 && (
         <div className="companion-tasks-strip" data-testid="proactive-tasks-strip">
           {brief.proactive_tasks.slice(0, 2).map((task) => {

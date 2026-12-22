@@ -7,5 +7,8 @@ from backend.app.db.migrations.revisions.rev_0002_portable_indexes_and_triggers 
 from backend.app.db.migrations.revisions.rev_0003_autonomous_learning_runtime import (
     REVISION as REV_0003,
 )
+from backend.app.db.migrations.revisions.rev_0004_personal_teacher_memory import (
+    REVISION as REV_0004,
+)
 
-ALL_REVISIONS = [REV_0001, REV_0002, REV_0003]
+ALL_REVISIONS = [REV_0001, REV_0002, REV_0003, REV_0004]

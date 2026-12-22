@@ -6,6 +6,7 @@ from backend.app.agents.state import (
     AgentState,
     WorkflowType,
     format_compact_knowledge_signals,
+    format_personal_teacher_context,
     record_agent_handoff,
     record_agent_trace,
     record_autonomous_decision,
@@ -242,11 +243,13 @@ class StudyPlanner:
 
         topic_note = f" Active Topic: {state['active_topic_name']}." if state.get("active_topic_name") else ""
         knowledge_signals = format_compact_knowledge_signals(state)
+        planner_personal_ctx = format_personal_teacher_context(state, "study_planner", max_lines=3)
         prompt = (
             f"Generate a daily study plan for {student_label}.{topic_note} "
             f"Preferred response language: {lang}. "
             f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}{milestone_block}"
             + (f"\n{knowledge_signals}" if knowledge_signals else "")
+            + (f"\n{planner_personal_ctx}" if planner_personal_ctx else "")
         )
 
         try:

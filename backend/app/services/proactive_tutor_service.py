@@ -269,6 +269,26 @@ async def build_companion_brief(
     except Exception:
         proactive_tasks = []
 
+    continuity_summary: Optional[Dict[str, Any]] = None
+    try:
+        from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+        await PersonalTeacherMemoryService.expire_stale_memories(
+            session, student_id=student.id, now=ref_now
+        )
+        continuity_summary = await PersonalTeacherMemoryService.build_companion_continuity_summary(
+            session,
+            student_id=student.id,
+            knowledge_profile=kp,
+            goal_summary=goal_summary,
+            pending_activity=pending_activity,
+            adaptive_rec=safe_rec,
+            language=eff_lang,
+            now=ref_now,
+        )
+    except Exception:
+        continuity_summary = None
+
     return {
         "student_id": student.id,
         "student_nickname": student.nickname,
@@ -286,6 +306,7 @@ async def build_companion_brief(
         "next_milestone": next_milestone,
         "active_goal": goal_summary,
         "proactive_tasks": proactive_tasks,
+        "continuity_summary": continuity_summary,
         "knowledge_totals": {
             "topics_started": topics_started,
             "topics_strong": int(totals.get("topics_strong") or 0),

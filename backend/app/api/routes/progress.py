@@ -598,3 +598,90 @@ async def update_learner_preferences(
     except ValueError as e:
         await session.rollback()
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+
+class MemoryUpdateRequest(BaseModel):
+    title: Optional[str] = None
+    summary: Optional[str] = None
+    modality: Optional[str] = None
+
+
+@router.get("/memories")
+async def get_personal_teacher_memories(
+    memory_type: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Fetch active, non-expired personal teacher memories and strategy intelligence
+    strictly scoped to the authenticated student.
+    """
+    from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+    await PersonalTeacherMemoryService.expire_stale_memories(
+        session, student_id=current_student.id
+    )
+    await session.commit()
+    memories = await PersonalTeacherMemoryService.list_student_memories(
+        session,
+        student_id=current_student.id,
+        memory_type=memory_type,
+    )
+    strategy_intel = await PersonalTeacherMemoryService.get_strategy_intelligence(
+        session,
+        student_id=current_student.id,
+    )
+    return {
+        "memories": memories,
+        "strategy_intelligence": strategy_intel,
+    }
+
+
+@router.patch("/memories/{memory_id}")
+async def update_personal_teacher_memory(
+    memory_id: str,
+    body: MemoryUpdateRequest,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Allow an authenticated student to safely correct one of their stored learning memories."""
+    from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+    updated = await PersonalTeacherMemoryService.correct_student_memory(
+        session,
+        student_id=current_student.id,
+        memory_id=memory_id,
+        title=body.title,
+        summary=body.summary,
+        modality=body.modality,
+    )
+    if updated is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Learning memory not found.",
+        )
+    await session.commit()
+    return {"status": "updated", "memory": updated}
+
+
+@router.delete("/memories/{memory_id}")
+async def delete_personal_teacher_memory(
+    memory_id: str,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Allow an authenticated student to safely delete one of their stored learning memories."""
+    from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+    deleted = await PersonalTeacherMemoryService.delete_student_memory(
+        session,
+        student_id=current_student.id,
+        memory_id=memory_id,
+    )
+    if not deleted:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Learning memory not found.",
+        )
+    await session.commit()
+    return {"status": "deleted", "memory_id": memory_id}
