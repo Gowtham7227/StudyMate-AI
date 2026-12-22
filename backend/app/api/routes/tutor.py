@@ -1280,6 +1280,26 @@ async def execute_tutor_turn(
                         mastery_delta=round(float(new_mastery) - float(current_mastery), 3),
                         now=now,
                     )
+                    stag = result_state.get("stagnation_assessment") or {}
+                    if stag.get("is_stagnant"):
+                        from backend.app.services.learning_runtime_service import (
+                            LearningRuntimeService,
+                        )
+
+                        alt_strat = stag.get("recommended_alternative_strategy") or "worked_example_scaffold"
+                        await LearningRuntimeService.upsert_task(
+                            db,
+                            student_id=current_student.id,
+                            task_type="revisit_weak_concept",
+                            idempotency_key=f"stagnation:{target_topic_id}",
+                            topic_id=target_topic_id,
+                            title=f"Fresh approach for {result_state.get('active_topic_name') or 'this concept'}",
+                            title_telugu=f"{result_state.get('active_topic_name') or 'ఈ అంశం'} కోసం కొత్త విధానం",
+                            reason=f"Longitudinal checks suggest trying {alt_strat.replace('_', ' ')} with targeted practice.",
+                            priority=88,
+                            metadata={"stagnation_intervention": True, "strategy": alt_strat},
+                            now=now,
+                        )
                 except Exception:
                     pass
 

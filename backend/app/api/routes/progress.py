@@ -763,3 +763,36 @@ async def get_quiz_quality_intelligence(
     return await QuizQualityIntelligenceService.analyze_system_quiz_intelligence(
         session, limit=limit
     )
+
+
+@router.get("/learning-orchestration")
+async def get_learning_orchestration_status(
+    active_topic_id: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Return the student's Unified Learning Objective, next-best-learning-action,
+    longitudinal stagnation check, prioritized revision queue, and explainable
+    orchestration decision trace (strictly student-scoped, 0 LLM calls).
+    """
+    from backend.app.services.learning_orchestration_service import (
+        compute_student_learning_orchestration,
+    )
+
+    if active_topic_id:
+        aligned = await CurriculumService.validate_topic_alignment(
+            session=session, student_id=current_student.id, topic_id=active_topic_id
+        )
+        if not aligned:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Topic does not belong to student's syllabus.",
+            )
+
+    return await compute_student_learning_orchestration(
+        session,
+        student_id=current_student.id,
+        active_topic_id=active_topic_id,
+        language=current_student.preferred_language,
+    )

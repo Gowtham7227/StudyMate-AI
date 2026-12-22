@@ -85,6 +85,10 @@ class AgentState(TypedDict, total=False):
     completed_steps: List[str]
     study_plan_output: Optional[Dict[str, Any]]  # Preserved
     relevant_memory: Optional[Dict[str, Any]]
+    learning_objective: Optional[Dict[str, Any]]
+    next_best_action: Optional[Dict[str, Any]]
+    stagnation_assessment: Optional[Dict[str, Any]]
+    orchestration_conflicts: Optional[Dict[str, Any]]
 
     # -------------------------------------------------------------------------
     # 4. Teaching & Pedagogy
@@ -558,6 +562,15 @@ def format_personal_teacher_context(
     cont = rel_mem.get("continuity_context")
     if agent_role == "teaching_agent" and isinstance(cont, dict) and cont.get("continuity_reason"):
         lines.append(f"- Resumed continuity mode: {cont['continuity_reason']} (build on prior session cleanly)")
+    obj = state.get("learning_objective")
+    if isinstance(obj, dict):
+        nba = obj.get("next_best_action") or {}
+        if agent_role == "teaching_agent" and nba.get("action_label"):
+            lines.append(f"- Unified objective: {obj.get('objective_title', 'Study Progression')} | Next step: {nba['action_label']}")
+        elif agent_role == "study_planner" and obj.get("revision_queue"):
+            rev_titles = ", ".join(str(r.get("topic_title") or r.get("topic_id")) for r in obj["revision_queue"][:2])
+            if rev_titles:
+                lines.append(f"- Priority revision queue: {rev_titles}")
     if not lines:
         return ""
     return f"Personal Teacher Context ({agent_role}):\n" + "\n".join(lines) + "\n"

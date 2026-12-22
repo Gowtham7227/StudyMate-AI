@@ -435,6 +435,11 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
         improvement_highlight: 'You showed measurable improvement in Linear Equations.',
         continue_prompt: "Let's continue.",
       },
+      learning_objective: {
+        objective_title: 'Master Quadratic Equations',
+        next_action_type: 'repair_misconception',
+        next_action_label: 'Clarify concept gap in Quadratic Equations',
+      },
       suggested_prompts: [],
     });
 
@@ -462,6 +467,9 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(strip).toHaveTextContent('Quadratic Equations');
       expect(strip).toHaveTextContent('step-by-step worked examples');
       expect(strip).toHaveTextContent('Linear Equations');
+      expect(screen.getByTestId('companion-learning-objective')).toHaveTextContent(
+        'Clarify concept gap in Quadratic Equations'
+      );
     });
 
     fireEvent.click(screen.getByTestId('continuity-resume-btn'));

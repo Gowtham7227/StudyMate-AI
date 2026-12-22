@@ -126,6 +126,21 @@ export interface LearningGoalSummary {
   milestones?: LearningGoalMilestone[];
 }
 
+export interface CompanionLearningObjectiveSummary {
+  objective_title?: string | null;
+  goal_status?: string | null;
+  completed_milestones?: number;
+  total_milestones?: number;
+  next_action_type?: string | null;
+  next_action_label?: string | null;
+  target_topic_id?: string | null;
+  target_topic_title?: string | null;
+  responsible_agent?: string | null;
+  reason?: string | null;
+  is_stagnant?: boolean;
+  revision_count?: number;
+}
+
 export interface CompanionTurnContext {
   ui_mode: 'explanation' | 'quiz' | 'evaluation' | 'remediation' | 'revision' | 'planning' | 'mentorship' | string;
   active_topic_id?: string | null;
@@ -134,6 +149,7 @@ export interface CompanionTurnContext {
   proactive_followup?: string | null;
   adaptive_recommendation?: AdaptiveQuizRecommendation | null;
   active_goal?: LearningGoalSummary | null;
+  learning_objective?: CompanionLearningObjectiveSummary | null;
   teaching_strategy?: string | null;
   strategy_adapted?: boolean;
   suggested_actions?: CompanionSuggestedAction[];
@@ -201,6 +217,7 @@ export interface CompanionBriefResponse {
   active_goal?: LearningGoalSummary | null;
   proactive_tasks?: ProactiveLearningTask[];
   continuity_summary?: CompanionContinuitySummary | null;
+  learning_objective?: CompanionLearningObjectiveSummary | null;
   knowledge_totals?: {
     topics_started: number;
     topics_strong: number;

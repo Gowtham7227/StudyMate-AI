@@ -289,6 +289,41 @@ async def build_companion_brief(
     except Exception:
         continuity_summary = None
 
+    learning_objective: Optional[Dict[str, Any]] = None
+    try:
+        from backend.app.services.learning_orchestration_service import (
+            compute_student_learning_orchestration,
+        )
+
+        full_obj = await compute_student_learning_orchestration(
+            session,
+            student_id=student.id,
+            active_topic_id=target_topic_id,
+            active_topic_name=target_topic_title,
+            knowledge_profile=kp,
+            goal_summary=goal_summary,
+            language=eff_lang,
+            now=ref_now,
+        )
+        nba = full_obj.get("next_best_action") or {}
+        stag = full_obj.get("stagnation_assessment") or {}
+        learning_objective = {
+            "objective_title": full_obj.get("objective_title"),
+            "goal_status": full_obj.get("goal_status"),
+            "completed_milestones": full_obj.get("completed_milestones", 0),
+            "total_milestones": full_obj.get("total_milestones", 0),
+            "next_action_type": nba.get("action_type"),
+            "next_action_label": nba.get("action_label"),
+            "target_topic_id": nba.get("target_topic_id"),
+            "target_topic_title": nba.get("target_topic_title"),
+            "responsible_agent": nba.get("responsible_agent"),
+            "reason": nba.get("reason"),
+            "is_stagnant": bool(stag.get("is_stagnant")),
+            "revision_count": len(full_obj.get("revision_queue") or []),
+        }
+    except Exception:
+        learning_objective = None
+
     return {
         "student_id": student.id,
         "student_nickname": student.nickname,
@@ -307,6 +342,7 @@ async def build_companion_brief(
         "active_goal": goal_summary,
         "proactive_tasks": proactive_tasks,
         "continuity_summary": continuity_summary,
+        "learning_objective": learning_objective,
         "knowledge_totals": {
             "topics_started": topics_started,
             "topics_strong": int(totals.get("topics_strong") or 0),
@@ -467,6 +503,18 @@ def build_turn_companion_context(
 
     self_eval = result_state.get("tutor_self_evaluation")
     strategy_adapted = bool(isinstance(self_eval, dict) and self_eval.get("switched"))
+    raw_obj = result_state.get("learning_objective")
+    safe_obj = None
+    if isinstance(raw_obj, dict) and raw_obj.get("objective_title"):
+        nba = raw_obj.get("next_best_action") or {}
+        safe_obj = {
+            "objective_title": raw_obj.get("objective_title"),
+            "next_action_type": nba.get("action_type"),
+            "next_action_label": nba.get("action_label"),
+            "reason": nba.get("reason"),
+            "responsible_agent": nba.get("responsible_agent"),
+            "is_stagnant": bool((raw_obj.get("stagnation_assessment") or {}).get("is_stagnant")),
+        }
 
     return {
         "ui_mode": ui_mode,
@@ -476,6 +524,7 @@ def build_turn_companion_context(
         "proactive_followup": proactive_followup,
         "adaptive_recommendation": safe_rec,
         "active_goal": safe_goal,
+        "learning_objective": safe_obj,
         "teaching_strategy": result_state.get("teaching_strategy"),
         "strategy_adapted": strategy_adapted,
         "suggested_actions": suggested_actions[:3],

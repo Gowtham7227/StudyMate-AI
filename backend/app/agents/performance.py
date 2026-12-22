@@ -174,11 +174,38 @@ class PerformanceAnalyst:
         state["weak_concepts"] = weak
         state["performance_analysis"] = analysis
 
-        # Phase E/G: Self-evaluation & autonomous next-action contract (0 LLM calls)
+        # Phase E/G/H/I: Longitudinal stagnation check, self-evaluation & autonomous next-action contract (0 LLM calls)
         rep_misc_count = max(
             [int(m.get("occurrence_count", 1) or 1) for m in (state.get("active_misconceptions") or [])] or [0]
         )
         rel_mem = state.get("relevant_memory") or {}
+        try:
+            from backend.app.services.learning_orchestration_service import (
+                detect_learning_stagnation,
+            )
+
+            stagnation = detect_learning_stagnation(
+                topic_profile=active_tp,
+                strategy_stats=rel_mem.get("strategy_stats"),
+                pending_tasks=rel_mem.get("pending_tasks"),
+                loop_count=int(state.get("loop_count", 0) or 0),
+            )
+            state["stagnation_assessment"] = stagnation
+            analysis["stagnation_assessment"] = stagnation
+            if stagnation.get("is_stagnant"):
+                analysis["deeper_teaching_needed"] = (
+                    True if is_eval_remediation else analysis.get("deeper_teaching_needed", False)
+                )
+                record_autonomous_decision(
+                    state,
+                    agent_name="performance_analyst",
+                    decision="stagnation_intervention_triggered",
+                    reason=str(stagnation.get("reason") or "Longitudinal stagnation detected"),
+                    evidence=",".join(stagnation.get("signals") or []),
+                    requires_consent=False,
+                )
+        except Exception:
+            pass
         self_eval = select_next_teaching_strategy(
             previous_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
             confusion_detected=detect_confusion_signal(state.get("user_message")),

@@ -110,6 +110,14 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
             )}
           </div>
           <p className="companion-greeting-text">{greetingText}</p>
+          {brief?.learning_objective?.next_action_label && (
+            <div className="companion-objective-line" data-testid="companion-learning-objective">
+              <span>
+                🧭 <strong>{brief.learning_objective.objective_title || (isTeluguUi ? 'ప్రస్తుత అభ్యాస లక్ష్యం' : 'Learning Focus')}:</strong>{' '}
+                {brief.learning_objective.next_action_label}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

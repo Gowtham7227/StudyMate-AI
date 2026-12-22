@@ -3282,6 +3282,16 @@ body {
   font-weight: 500;
 }
 
+.companion-objective-line {
+  margin-top: 0.35rem;
+  font-size: 0.84rem;
+  color: #312e81;
+  background: rgba(99, 102, 241, 0.08);
+  border-radius: 8px;
+  padding: 0.3rem 0.6rem;
+  display: inline-block;
+}
+
 @media (max-width: 640px) {
   .companion-composer-row,
   .quiz-quick-reply-form {

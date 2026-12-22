@@ -312,7 +312,16 @@ class MasterOrchestrator:
                 if cont.get("recommended_effective_strategy") and not state.get("teaching_strategy"):
                     state["teaching_strategy"] = cont["recommended_effective_strategy"]
 
-                pref_wf = cont.get("preferred_workflow") or WorkflowType.DIRECT_TEACHING.value
+                # Honor stagnation intervention or next-best-action recommendation from unified objective
+                stag = state.get("stagnation_assessment") or {}
+                obj = state.get("learning_objective") or {}
+                nba = obj.get("next_best_action") or {}
+                if stag.get("is_stagnant") and cont.get("preferred_workflow") != WorkflowType.QUIZ_GENERATION.value:
+                    pref_wf = WorkflowType.CONCEPT_REMEDIATION.value
+                    if stag.get("recommended_alternative_strategy"):
+                        state["teaching_strategy"] = stag["recommended_alternative_strategy"]
+                else:
+                    pref_wf = cont.get("preferred_workflow") or nba.get("recommended_workflow") or WorkflowType.DIRECT_TEACHING.value
                 if pref_wf == WorkflowType.STUDY_PLANNING.value:
                     wf = WorkflowType.STUDY_PLANNING.value
                     target_node = "study_planner"
@@ -925,6 +934,50 @@ class MasterOrchestrator:
             strategy_intelligence=strategy_intel,
             continuity_context=continuity_context,
         )
+
+        # Build Unified Student Learning Objective & Conflict Resolution cleanly (0 LLM calls)
+        try:
+            from backend.app.services.autonomous_goal_service import detect_confusion_signal
+            from backend.app.services.learning_orchestration_service import (
+                build_unified_learning_objective,
+            )
+
+            student_ctx = state.get("student_context") or {}
+            rem_budget = max(
+                0,
+                int(state.get("max_llm_budget", 1) or 1) - int(state.get("llm_call_count", 0) or 0),
+            )
+            objective = build_unified_learning_objective(
+                student_id=str(student_id or ""),
+                knowledge_profile=state.get("knowledge_profile"),
+                goal_summary=goal_summary,
+                active_topic_id=state.get("active_topic_id"),
+                active_topic_name=state.get("active_topic_name"),
+                pending_quiz=state.get("quiz_question") or state.get("pending_quiz"),
+                pending_tasks=pending_tasks_compact,
+                strategy_intelligence=strategy_intel,
+                recommended_difficulty=state.get("recommended_difficulty"),
+                loop_count=int(state.get("loop_count", 0) or 0),
+                max_loops=int(state.get("maximum_loop_count", 3) or 3),
+                remaining_llm_budget=rem_budget,
+                confusion_detected=detect_confusion_signal(state.get("user_message")),
+                language=student_ctx.get("preferred_language") or state.get("preferred_language"),
+            )
+            state["learning_objective"] = objective
+            state["next_best_action"] = objective.get("next_best_action")
+            state["stagnation_assessment"] = objective.get("stagnation_assessment")
+            state["orchestration_conflicts"] = objective.get("conflict_resolution")
+
+            conflicts = objective.get("conflict_resolution") or {}
+            if conflicts.get("has_conflicts") and state.get("recommended_difficulty"):
+                state["recommended_difficulty"] = conflicts["resolved_difficulty"]
+                if isinstance(state.get("adaptive_recommendation"), dict):
+                    state["adaptive_recommendation"] = {
+                        **state["adaptive_recommendation"],
+                        "difficulty": conflicts["resolved_difficulty"],
+                    }
+        except Exception:
+            pass
 
     @staticmethod
     def decide_autonomous_task_agent_action(task_type: str) -> Dict[str, str]:
