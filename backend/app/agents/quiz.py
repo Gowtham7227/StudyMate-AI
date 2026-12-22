@@ -88,6 +88,20 @@ class QuizAgent:
 
         target_diff = adaptive_rec["difficulty"]
         state["recommended_difficulty"] = target_diff
+        outcome_prof = state.get("learning_outcome_profile") or {}
+        has_active_misc = bool(state.get("active_misconceptions"))
+        tp_status = adaptive_rec.get("topic_status", "not_started")
+        tr_verified = bool((outcome_prof.get("knowledge_transfer") or {}).get("transfer_verified"))
+        assessment_focus = (
+            "transfer_application"
+            if (
+                not has_active_misc
+                and target_diff in ("medium", "challenging")
+                and tp_status in ("strong", "developing")
+                and not tr_verified
+            )
+            else "foundational_recall"
+        )
 
         # Check LLM budget BEFORE making an LLM call
         call_count = state.get("llm_call_count", 0)
@@ -151,6 +165,12 @@ class QuizAgent:
             misc_focus = f"\nTargeted Diagnostic Focus (test student's understanding against known misconception): {focus_concept}\n"
         adaptive_note = adaptive_rec.get("internal_explanation", "")
         personal_ctx = format_personal_teacher_context(state, "quiz_agent")
+        transfer_instruction = (
+            "\nAssessment Focus: Design an unfamiliar real-world application or reasoning problem "
+            "(why/how/predict) within this syllabus topic so memorized recall alone is insufficient.\n"
+            if assessment_focus == "transfer_application"
+            else ""
+        )
 
         prompt = (
             f"Generate one syllabus-grounded quiz question for a {tier} grade {grade} student ({stream}).\n"
@@ -160,6 +180,7 @@ class QuizAgent:
             f"Target Difficulty: {target_diff} (strictly match this deterministic difficulty).\n"
             f"Adaptive Calibration Context: {adaptive_note}\n"
             f"Language: {lang}.\n"
+            f"{transfer_instruction}"
             f"{misc_focus}"
             f"{personal_ctx}\n"
             "Format the question with LaTeX math ($...$) if it contains equations. "
@@ -216,6 +237,7 @@ class QuizAgent:
                 q_data = validate_and_enforce_quiz_metadata(
                     q_data, adaptive_rec, fallback_topic_title=topic
                 )
+                q_data["assessment_focus"] = assessment_focus
 
                 state["quiz_question"] = q_data
                 state["final_response"] = (
@@ -230,6 +252,7 @@ class QuizAgent:
                     "title": topic_display,
                     "selection_reason": q_data.get("selection_reason"),
                     "recommended_difficulty": q_data["difficulty"],
+                    "assessment_focus": assessment_focus,
                     "blocks": [
                         ContentBlock(
                             type="knowledge_check",

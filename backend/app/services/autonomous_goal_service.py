@@ -532,6 +532,42 @@ class AutonomousGoalService:
             kp_by_topic[topic_id] = entry
         return entry
 
+    @classmethod
+    async def _load_milestone_types_map(
+        cls,
+        session: AsyncSession,
+        *,
+        student_id: str,
+        plan_id: str,
+    ) -> Dict[str, str]:
+        """Resolve optional stored milestone types from complete_milestone tasks without extra schema."""
+        from backend.app.db.models.learning_runtime import LearningTask
+        from backend.app.services.learning_runtime_service import _safe_json_loads
+
+        rows = (
+            await session.execute(
+                select(LearningTask).where(
+                    LearningTask.student_id == student_id,
+                    LearningTask.plan_id == plan_id,
+                    LearningTask.task_type == "complete_milestone",
+                )
+            )
+        ).scalars().all()
+        mapping: Dict[str, str] = {}
+        for row in rows:
+            if not row.topic_id:
+                continue
+            meta = _safe_json_loads(row.metadata_json)
+            m_type = meta.get("milestone_type")
+            if isinstance(m_type, str) and m_type in (
+                "concept_understanding",
+                "retention",
+                "application",
+                "revision",
+            ):
+                mapping[row.topic_id] = m_type
+        return mapping
+
     @staticmethod
     def _is_verified_mastery_complete(kp_entry: Dict[str, Any]) -> bool:
         status = kp_entry.get("status") or kp_entry.get("mastery_status")
@@ -543,6 +579,43 @@ class AutonomousGoalService:
             and conf >= MILESTONE_COMPLETION_MIN_CONFIDENCE
             and q_count >= MILESTONE_COMPLETION_MIN_QUESTIONS
             and active_misc == 0
+        )
+
+    @classmethod
+    async def _evaluate_typed_milestone_completion(
+        cls,
+        session: AsyncSession,
+        *,
+        student_id: str,
+        topic_id: str,
+        milestone_type: str,
+        kp_entry: Dict[str, Any],
+        now: datetime,
+    ) -> Dict[str, Any]:
+        """Evaluate completion deterministically per milestone type without weakening Phase E gates."""
+        m_type = (milestone_type or "concept_understanding").lower()
+        if m_type == "concept_understanding":
+            ok = cls._is_verified_mastery_complete(kp_entry)
+            return {
+                "milestone_type": m_type,
+                "is_complete": ok,
+                "missing_evidence": [] if ok else ["verified_evaluated_mastery"],
+            }
+
+        from backend.app.services.learning_outcome_service import (
+            LearningOutcomeService,
+            evaluate_milestone_completion_evidence,
+        )
+
+        outcome = await LearningOutcomeService.get_topic_learning_outcome(
+            session, student_id=student_id, topic_id=topic_id, now=now
+        )
+        return evaluate_milestone_completion_evidence(
+            milestone_type=m_type,
+            topic_outcome=outcome,
+            kp_entry=kp_entry,
+            min_confidence=MILESTONE_COMPLETION_MIN_CONFIDENCE,
+            min_questions=MILESTONE_COMPLETION_MIN_QUESTIONS,
         )
 
     @classmethod
@@ -594,6 +667,9 @@ class AutonomousGoalService:
                 now=ref_now,
             )
         kp_by_topic = cls._index_knowledge_profile(kp)
+        stored_types = await cls._load_milestone_types_map(
+            session, student_id=student_id, plan_id=primary_plan.id
+        )
 
         milestones_out: List[Dict[str, Any]] = []
         completed_count = 0
@@ -609,19 +685,31 @@ class AutonomousGoalService:
             rep_misc = int(kp_entry.get("repeated_misconception_count") or 0)
             needs_rev = bool(kp_entry.get("needs_revision"))
 
-            verified_complete = bool(ms.is_completed == 1) or cls._is_verified_mastery_complete(
-                await cls._resolve_milestone_kp_entry(
+            kp_ref = await cls._resolve_milestone_kp_entry(
+                session,
+                student_id=student_id,
+                topic_id=ms.topic_id,
+                kp_by_topic=kp_by_topic,
+                now=ref_now,
+            )
+            m_type = stored_types.get(ms.topic_id, "concept_understanding")
+            if ms.is_completed == 1:
+                verified_complete = True
+                m_missing: List[str] = []
+            else:
+                eval_check = await cls._evaluate_typed_milestone_completion(
                     session,
                     student_id=student_id,
                     topic_id=ms.topic_id,
-                    kp_by_topic=kp_by_topic,
+                    milestone_type=m_type,
+                    kp_entry=kp_ref,
                     now=ref_now,
                 )
-            )
+                verified_complete = bool(eval_check["is_complete"])
+                m_missing = list(eval_check.get("missing_evidence") or [])
             if verified_complete:
                 completed_count += 1
 
-            kp_ref = kp_by_topic.get(ms.topic_id) or kp_entry
             mastery_status = kp_ref.get("status") or kp_ref.get("mastery_status") or mastery_status
             ev_conf = float(kp_ref.get("confidence_score") or kp_ref.get("evidence_confidence") or ev_conf)
             active_misc = int(kp_ref.get("active_misconception_count") or active_misc)
@@ -640,6 +728,8 @@ class AutonomousGoalService:
                 "evidence_confidence": ev_conf,
                 "needs_revision": needs_rev,
                 "active_misconception_count": active_misc,
+                "milestone_type": m_type,
+                "missing_evidence": m_missing,
             }
             milestones_out.append(item)
 
@@ -694,11 +784,12 @@ class AutonomousGoalService:
         student_id: str,
         evaluated_topic_id: Optional[str] = None,
         knowledge_profile: Optional[Dict[str, Any]] = None,
+        milestone_types: Optional[Dict[str, str]] = None,
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """
         Deterministically and idempotently reconcile StudyMilestone completion from
-        verified KnowledgeProfile evidence. Zero fabrication, zero LLM calls.
+        verified KnowledgeProfile + LearningOutcome evidence. Zero fabrication, zero LLM calls.
         """
         ref_now = now or datetime.now(timezone.utc)
         plans_res = await session.execute(
@@ -734,6 +825,12 @@ class AutonomousGoalService:
             if not milestones:
                 continue
 
+            stored_types = await cls._load_milestone_types_map(
+                session, student_id=student_id, plan_id=plan.id
+            )
+            if isinstance(milestone_types, dict):
+                stored_types.update(milestone_types)
+
             for ms in milestones:
                 if ms.is_completed != 0:
                     continue
@@ -746,7 +843,16 @@ class AutonomousGoalService:
                     kp_by_topic=kp_by_topic,
                     now=ref_now,
                 )
-                if cls._is_verified_mastery_complete(kp_entry):
+                m_type = stored_types.get(ms.topic_id, "concept_understanding")
+                eval_check = await cls._evaluate_typed_milestone_completion(
+                    session,
+                    student_id=student_id,
+                    topic_id=ms.topic_id,
+                    milestone_type=m_type,
+                    kp_entry=kp_entry,
+                    now=ref_now,
+                )
+                if eval_check["is_complete"]:
                     ms.is_completed = 1
                     ms.completed_at = ref_now
                     updated_milestones.append(ms.id)

@@ -45,6 +45,12 @@ _ASK_SCORE_RE = re.compile(
     r"\bhow\s+am\s+i\s+doing\b|నా స్కోర్|నా స్కోరు|నా ప్రోగ్రెస్|ప్రగతి|నా పరిస్థితి)",
     re.IGNORECASE,
 )
+_ASK_OUTCOME_RE = re.compile(
+    r"(\bwhat\s+(?:have\s+i|did\s+i)\s+(?:learn|learned|retain|retained)\b|"
+    r"\bretain(?:ed|ing)?\b|\bapply\s+independently\b|\btransfer\b|\bmissing\s+evidence\b|"
+    r"\bmy\s+learning\s+outcomes?\b|నేను ఏమి నేర్చుకున్నాను|గుర్తుంచుకున్న|నేర్చుకున్నది)",
+    re.IGNORECASE,
+)
 
 
 def _try_build_deterministic_progress_reply(
@@ -66,6 +72,17 @@ def _try_build_deterministic_progress_reply(
     msg_lower = msg.lower()
     if _COMPLEX_MENTOR_PROGRESS_RE.search(msg_lower) or any(t in msg_lower for t in _COMPLEX_MENTOR_TELUGU):
         return None
+
+    asks_outcome = bool(_ASK_OUTCOME_RE.search(msg))
+    if asks_outcome:
+        out_prof = state.get("learning_outcome_profile")
+        if isinstance(out_prof, dict) and out_prof.get("student_summary"):
+            summary_txt = str(out_prof["student_summary"])
+            return {
+                "markdown": f"### 🎯 అభ్యాస ఫలితాల నివేదిక (Learning Outcomes)\n\n{summary_txt}",
+                "speech": clean_text_for_speech(summary_txt),
+                "outcome": "deterministic_learning_outcome_report",
+            }
 
     perf = state.get("performance_analysis") or {}
     metrics = perf.get("progress_metrics") if isinstance(perf.get("progress_metrics"), dict) else None

@@ -734,11 +734,70 @@ class LearningRuntimeService:
                 **copy,
             )
 
-        # 3. Revision due -> revision_due
+        # 3. Spaced retention verification -> revision_due (window-deduplicated, adaptive priority,
+        # and respectful of higher-priority active goals / quizzes)
+        high_priority_objective = bool(
+            open_quiz is not None
+            or (
+                isinstance(goal, dict)
+                and goal.get("status") == "active"
+                and (goal.get("next_action") in ("remediate_milestone", "advance_milestone", "revise_milestone"))
+                and bool((goal.get("focus_milestone") or {}).get("topic_id"))
+            )
+        )
+        focus_ms_tid = (
+            ((goal or {}).get("focus_milestone") or {}).get("topic_id")
+            if isinstance(goal, dict)
+            else None
+        )
+
         for rv in (kp.get("revision_due_topics") or [])[:2]:
             tid = rv.get("topic_id")
             if not tid:
                 continue
+            ret_stage = "short_term_followup"
+            ret_priority = 80
+            ret_status = "unverified"
+            try:
+                from backend.app.services.learning_outcome_service import LearningOutcomeService
+
+                t_out = await LearningOutcomeService.get_topic_learning_outcome(
+                    session, student_id=student_id, topic_id=tid, now=ref_now
+                )
+                ret_info = t_out.get("retention") or {}
+                ret_stage = str(ret_info.get("stage") or "short_term_followup")
+                ret_status = str(ret_info.get("status") or "unverified")
+                ret_priority = int(ret_info.get("recommended_priority") or 78)
+            except Exception:
+                pass
+
+            # Do not force optional revision ahead of a higher-priority active goal or open quiz
+            deferred_for_goal = bool(
+                high_priority_objective
+                and ret_status not in ("retention_lapsed", "recheck_needed")
+                and tid != focus_ms_tid
+            )
+            eff_priority = min(ret_priority, 58) if deferred_for_goal else ret_priority
+
+            existing_rev = (
+                await session.execute(
+                    select(LearningTask).where(
+                        LearningTask.student_id == student_id,
+                        LearningTask.idempotency_key == f"revision_due:{tid}",
+                    )
+                )
+            ).scalar_one_or_none()
+            # Prevent duplicate or redundant reopening inside the exact same assessment window
+            should_reopen = False
+            if existing_rev is not None:
+                old_meta = _safe_json_loads(existing_rev.metadata_json)
+                if (
+                    existing_rev.status == "completed"
+                    and old_meta.get("retention_window") != ret_stage
+                    and ret_status in ("recheck_needed", "retention_lapsed", "stale_reverification_needed", "short_term_verified", "retained")
+                ):
+                    should_reopen = True
+
             copy = _build_bilingual_task_copy(
                 task_type="revision_due", topic_title=rv.get("topic_title")
             )
@@ -748,9 +807,14 @@ class LearningRuntimeService:
                 task_type="revision_due",
                 idempotency_key=f"revision_due:{tid}",
                 topic_id=tid,
-                priority=80,
-                metadata={"difficulty": "easy"},
-                reopen_if_closed=False,
+                priority=eff_priority,
+                metadata={
+                    "difficulty": "easy",
+                    "retention_window": ret_stage,
+                    "retention_status": ret_status,
+                    "deferred_for_higher_priority": deferred_for_goal,
+                },
+                reopen_if_closed=should_reopen,
                 now=ref_now,
                 **copy,
             )

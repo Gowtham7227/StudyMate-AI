@@ -976,6 +976,24 @@ class MasterOrchestrator:
                         **state["adaptive_recommendation"],
                         "difficulty": conflicts["resolved_difficulty"],
                     }
+
+            if self.db_session and student_id and state.get("learning_outcome_profile") is None:
+                from backend.app.services.learning_outcome_service import LearningOutcomeService
+
+                if state.get("workflow") == WorkflowType.PROGRESS_CHECK.value:
+                    state["learning_outcome_profile"] = await LearningOutcomeService.build_student_outcome_report(
+                        self.db_session,
+                        student_id=student_id,
+                        topic_id=state.get("active_topic_id"),
+                        knowledge_profile=state.get("knowledge_profile"),
+                        language=student_ctx.get("preferred_language") or state.get("preferred_language"),
+                    )
+                elif state.get("active_topic_id"):
+                    state["learning_outcome_profile"] = await LearningOutcomeService.get_topic_learning_outcome(
+                        self.db_session,
+                        student_id=student_id,
+                        topic_id=str(state["active_topic_id"]),
+                    )
         except Exception:
             pass
 

@@ -205,6 +205,8 @@ class EvaluationAgent:
 
         # Conservative deterministic exact-match fast path BEFORE invoking LLM
         if not has_image and _is_confident_math_fast_path(expected_answer, student_ans):
+            from backend.app.services.learning_outcome_service import assess_transfer_answer_evidence
+
             eval_data = {
                 "is_correct": True,
                 "score": 1.0,
@@ -212,6 +214,16 @@ class EvaluationAgent:
                 "step_by_step_solution": None,
                 "feedback": "సమాధానం సరిగ్గా ఉంది! (Correct!)",
                 "speech_text": "Correct answer!",
+                "transfer_evidence": assess_transfer_answer_evidence(
+                    question_text=question_text,
+                    expected_answer=expected_answer,
+                    transcript=student_ans,
+                    is_correct=True,
+                    score=1.0,
+                    has_active_misconception=bool(state.get("active_misconceptions")),
+                    difficulty=q_info.get("difficulty"),
+                    explicit_focus=q_info.get("assessment_focus"),
+                ),
             }
             state["evaluation_result"] = eval_data
             state["correctness"] = True
@@ -324,6 +336,20 @@ class EvaluationAgent:
 
                 if not eval_data.get("speech_text"):
                     eval_data["speech_text"] = clean_text_for_speech(eval_data["feedback"])
+
+                from backend.app.services.learning_outcome_service import assess_transfer_answer_evidence
+
+                eval_data["transfer_evidence"] = assess_transfer_answer_evidence(
+                    question_text=question_text,
+                    expected_answer=expected_answer,
+                    transcript=student_ans,
+                    is_correct=bool(eval_data.get("is_correct", False)),
+                    score=float(eval_data.get("score", 0.0) or 0.0),
+                    has_active_misconception=bool(eval_data.get("misconception"))
+                    or bool(state.get("active_misconceptions")),
+                    difficulty=q_info.get("difficulty"),
+                    explicit_focus=q_info.get("assessment_focus"),
+                )
 
                 state["evaluation_result"] = eval_data
                 state["correctness"] = eval_data["is_correct"]

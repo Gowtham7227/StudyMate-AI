@@ -650,6 +650,7 @@ class KnowledgeProfileService:
                 "status": tp["status"],
                 "trend": tp["trend"],
                 "needs_revision": tp["needs_revision"],
+                "active_misconception_count": tp["active_misconception_count"],
                 "repeated_misconception_count": tp["repeated_misconception_count"],
             }
 

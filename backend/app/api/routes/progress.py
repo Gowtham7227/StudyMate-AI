@@ -225,6 +225,28 @@ async def get_progress_summary(
             "target_focus_concept": adaptive_rec.target_focus_concept,
         }
 
+    outcome_overview: Optional[Dict[str, Any]] = None
+    try:
+        from backend.app.services.learning_outcome_service import LearningOutcomeService
+
+        out_report = await LearningOutcomeService.build_student_outcome_report(
+            session=session,
+            student_id=current_student.id,
+            knowledge_profile=knowledge_profile,
+            language=current_student.preferred_language,
+        )
+        out_totals = out_report.get("totals") or {}
+        outcome_overview = {
+            "demonstrated_count": int(out_totals.get("demonstrated_count") or 0),
+            "retained_count": int(out_totals.get("retained_count") or 0),
+            "transfer_verified_count": int(out_totals.get("transfer_verified_count") or 0),
+            "needs_practice_count": int(out_totals.get("needs_practice_count") or 0),
+            "unverified_evidence_count": int(out_totals.get("unverified_evidence_count") or 0),
+            "summary_text": out_report.get("student_summary"),
+        }
+    except Exception:
+        outcome_overview = None
+
     return {
         "student_id": current_student.id,
         "student_nickname": current_student.nickname,
@@ -253,6 +275,7 @@ async def get_progress_summary(
         "recent_activity": recent_activity,
         "knowledge_profile": knowledge_profile,
         "adaptive_recommendation": student_safe_recommendation,
+        "learning_outcome_overview": outcome_overview,
     }
 
 
@@ -795,4 +818,37 @@ async def get_learning_orchestration_status(
         student_id=current_student.id,
         active_topic_id=active_topic_id,
         language=current_student.preferred_language,
+    )
+
+
+@router.get("/learning-outcomes")
+async def get_learning_outcomes_report(
+    topic_id: Optional[str] = None,
+    language: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Phase J — Student-scoped Learning Outcome Assurance & Longitudinal Intelligence report.
+    Distinguishes activity, immediate understanding, spaced retention, independent transfer,
+    and goal achievement in plain student language across English, Telugu, and Tanglish.
+    """
+    from backend.app.services.learning_outcome_service import LearningOutcomeService
+
+    if topic_id:
+        aligned = await CurriculumService.validate_topic_alignment(
+            session=session, student_id=current_student.id, topic_id=topic_id
+        )
+        if not aligned:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Topic does not belong to student's syllabus.",
+            )
+
+    eff_lang = language if language in ("en-IN", "te-IN", "tanglish") else current_student.preferred_language
+    return await LearningOutcomeService.build_student_outcome_report(
+        session,
+        student_id=current_student.id,
+        topic_id=topic_id,
+        language=eff_lang,
     )

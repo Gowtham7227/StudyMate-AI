@@ -440,6 +440,14 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
         next_action_type: 'repair_misconception',
         next_action_label: 'Clarify concept gap in Quadratic Equations',
       },
+      outcome_summary: {
+        demonstrated_count: 1,
+        retained_count: 1,
+        transfer_verified_count: 0,
+        needs_practice_count: 1,
+        unverified_evidence_count: 0,
+        summary_text: 'Retained reliably over time: Linear Equations. Needs more step-by-step practice: Quadratic Equations.',
+      },
       suggested_prompts: [],
     });
 
@@ -469,6 +477,9 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(strip).toHaveTextContent('Linear Equations');
       expect(screen.getByTestId('companion-learning-objective')).toHaveTextContent(
         'Clarify concept gap in Quadratic Equations'
+      );
+      expect(screen.getByTestId('companion-outcome-summary')).toHaveTextContent(
+        'Retained reliably over time: Linear Equations'
       );
     });
 

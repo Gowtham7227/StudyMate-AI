@@ -141,6 +141,15 @@ export interface CompanionLearningObjectiveSummary {
   revision_count?: number;
 }
 
+export interface CompanionOutcomeSummary {
+  demonstrated_count?: number;
+  retained_count?: number;
+  transfer_verified_count?: number;
+  needs_practice_count?: number;
+  unverified_evidence_count?: number;
+  summary_text?: string | null;
+}
+
 export interface CompanionTurnContext {
   ui_mode: 'explanation' | 'quiz' | 'evaluation' | 'remediation' | 'revision' | 'planning' | 'mentorship' | string;
   active_topic_id?: string | null;
@@ -150,6 +159,7 @@ export interface CompanionTurnContext {
   adaptive_recommendation?: AdaptiveQuizRecommendation | null;
   active_goal?: LearningGoalSummary | null;
   learning_objective?: CompanionLearningObjectiveSummary | null;
+  outcome_stage?: string | null;
   teaching_strategy?: string | null;
   strategy_adapted?: boolean;
   suggested_actions?: CompanionSuggestedAction[];
@@ -218,6 +228,7 @@ export interface CompanionBriefResponse {
   proactive_tasks?: ProactiveLearningTask[];
   continuity_summary?: CompanionContinuitySummary | null;
   learning_objective?: CompanionLearningObjectiveSummary | null;
+  outcome_summary?: CompanionOutcomeSummary | null;
   knowledge_totals?: {
     topics_started: number;
     topics_strong: number;

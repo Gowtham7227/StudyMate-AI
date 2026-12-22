@@ -324,6 +324,29 @@ async def build_companion_brief(
     except Exception:
         learning_objective = None
 
+    outcome_summary: Optional[Dict[str, Any]] = None
+    try:
+        from backend.app.services.learning_outcome_service import LearningOutcomeService
+
+        out_report = await LearningOutcomeService.build_student_outcome_report(
+            session,
+            student_id=student.id,
+            knowledge_profile=kp,
+            language=eff_lang,
+            now=ref_now,
+        )
+        out_totals = out_report.get("totals") or {}
+        outcome_summary = {
+            "demonstrated_count": int(out_totals.get("demonstrated_count") or 0),
+            "retained_count": int(out_totals.get("retained_count") or 0),
+            "transfer_verified_count": int(out_totals.get("transfer_verified_count") or 0),
+            "needs_practice_count": int(out_totals.get("needs_practice_count") or 0),
+            "unverified_evidence_count": int(out_totals.get("unverified_evidence_count") or 0),
+            "summary_text": out_report.get("student_summary"),
+        }
+    except Exception:
+        outcome_summary = None
+
     return {
         "student_id": student.id,
         "student_nickname": student.nickname,
@@ -343,6 +366,7 @@ async def build_companion_brief(
         "proactive_tasks": proactive_tasks,
         "continuity_summary": continuity_summary,
         "learning_objective": learning_objective,
+        "outcome_summary": outcome_summary,
         "knowledge_totals": {
             "topics_started": topics_started,
             "topics_strong": int(totals.get("topics_strong") or 0),
@@ -518,6 +542,18 @@ def build_turn_companion_context(
 
     return {
         "ui_mode": ui_mode,
+        "active_topic_id": topic_id,
+        "active_topic_name": topic_name,
+        "has_image_attachment": has_image_attachment,
+        "proactive_followup": proactive_followup,
+        "adaptive_recommendation": safe_rec,
+        "active_goal": safe_goal,
+        "learning_objective": safe_obj,
+        "outcome_stage": (
+            (result_state.get("learning_outcome_profile") or {}).get("goal_achievement", {}).get("assurance_stage")
+            if isinstance(result_state.get("learning_outcome_profile"), dict)
+            else None
+        ),
         "active_topic_id": topic_id,
         "active_topic_name": topic_name,
         "has_image_attachment": has_image_attachment,

@@ -118,6 +118,13 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
               </span>
             </div>
           )}
+          {brief?.outcome_summary?.summary_text && (
+            <div className="companion-objective-line" data-testid="companion-outcome-summary">
+              <span>
+                ✅ {brief.outcome_summary.summary_text}
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

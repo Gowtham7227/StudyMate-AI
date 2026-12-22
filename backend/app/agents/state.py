@@ -134,6 +134,7 @@ class AgentState(TypedDict, total=False):
     adaptive_recommendation: Optional[Dict[str, Any]]
     performance_analysis: Optional[Dict[str, Any]]  # Preserved
     knowledge_profile: Optional[Dict[str, Any]]
+    learning_outcome_profile: Optional[Dict[str, Any]]
 
     # -------------------------------------------------------------------------
     # 8. Orchestration, Safeguards & Execution Tracing
