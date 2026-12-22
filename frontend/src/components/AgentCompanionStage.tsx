@@ -3,6 +3,7 @@ import {
   CompanionBriefResponse,
   CompanionSuggestedAction,
   CompanionTurnContext,
+  ProactiveLearningTask,
   TutorTurnResponse,
 } from '../services/api';
 
@@ -24,6 +25,10 @@ interface ProactiveTutorHeroProps {
   onSelectSuggestion: (action: CompanionSuggestedAction) => void;
   onConfirmGoal?: (planId: string) => void;
   isConfirmingGoal?: boolean;
+  onStartTask?: (task: ProactiveLearningTask) => void;
+  onSnoozeTask?: (taskId: string) => void;
+  onDismissTask?: (taskId: string) => void;
+  busyTaskId?: string | null;
 }
 
 export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
@@ -35,6 +40,10 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
   onSelectSuggestion,
   onConfirmGoal,
   isConfirmingGoal = false,
+  onStartTask,
+  onSnoozeTask,
+  onDismissTask,
+  busyTaskId = null,
 }) => {
   const fallbackGreeting = isTeluguUi
     ? `నమస్కారం ${studentName}! నేను మీ వ్యక్తిగత AI గురువును. మైక్‌తో మాట్లాడండి, ప్రశ్న టైప్ చేయండి లేదా పాఠ్యపుస్తకం ఫోటో అప్‌లోడ్ చేయండి.`
@@ -139,6 +148,62 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
                 : '✓ Confirm Plan'}
             </button>
           )}
+        </div>
+      )}
+
+      {brief?.proactive_tasks && brief.proactive_tasks.length > 0 && (
+        <div className="companion-tasks-strip" data-testid="proactive-tasks-strip">
+          {brief.proactive_tasks.slice(0, 2).map((task) => {
+            const taskTitle = isTeluguUi ? (task.title_te || task.title) : (task.title_en || task.title);
+            const taskReason = isTeluguUi ? (task.reason_te || task.reason) : (task.reason_en || task.reason);
+            const isBusy = busyTaskId === task.task_id;
+            return (
+              <div key={task.task_id} className="companion-task-row" data-testid={`proactive-task-${task.task_id}`}>
+                <div className="companion-task-copy">
+                  <strong>{taskTitle}</strong>
+                  <span>{taskReason}</span>
+                </div>
+                <div className="companion-task-actions">
+                  {onStartTask && (
+                    <button
+                      type="button"
+                      className="companion-task-start-btn"
+                      data-testid={`task-start-btn-${task.task_id}`}
+                      disabled={isBusy}
+                      onClick={() => onStartTask(task)}
+                    >
+                      {task.status === 'active'
+                        ? (isTeluguUi ? 'కొనసాగించు' : 'Resume')
+                        : (isTeluguUi ? 'ప్రారంభించు' : 'Start')}
+                    </button>
+                  )}
+                  {onSnoozeTask && (
+                    <button
+                      type="button"
+                      className="companion-task-sec-btn"
+                      data-testid={`task-snooze-btn-${task.task_id}`}
+                      disabled={isBusy}
+                      onClick={() => onSnoozeTask(task.task_id)}
+                    >
+                      {isTeluguUi ? 'తర్వాత (1గం)' : 'Snooze 1h'}
+                    </button>
+                  )}
+                  {onDismissTask && (
+                    <button
+                      type="button"
+                      className="companion-task-sec-btn"
+                      data-testid={`task-dismiss-btn-${task.task_id}`}
+                      disabled={isBusy}
+                      onClick={() => onDismissTask(task.task_id)}
+                      aria-label={isTeluguUi ? 'తొలగించు' : 'Dismiss'}
+                    >
+                      {isTeluguUi ? 'విస్మరించు' : 'Dismiss'}
+                    </button>
+                  )}
+                </div>
+              </div>
+            );
+          })}
         </div>
       )}
 

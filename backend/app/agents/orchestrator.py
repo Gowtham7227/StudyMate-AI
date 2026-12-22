@@ -749,13 +749,56 @@ class MasterOrchestrator:
             except Exception:
                 goal_summary = None
 
+        pending_tasks_compact: list = []
+        last_activity: Optional[Dict[str, Any]] = None
+        if self.db_session and student_id:
+            try:
+                from backend.app.services.learning_runtime_service import (
+                    LearningRuntimeService,
+                    serialize_task_for_student,
+                )
+
+                task_rows = await LearningRuntimeService.list_student_tasks(
+                    self.db_session,
+                    student_id=student_id,
+                    include_closed=False,
+                    limit=3,
+                )
+                pending_tasks_compact = [
+                    serialize_task_for_student(t) for t in task_rows
+                ]
+            except Exception:
+                pending_tasks_compact = []
+
+        if state.get("active_topic_id") or state.get("active_topic_name"):
+            last_activity = {
+                "topic_id": state.get("active_topic_id"),
+                "topic_title": state.get("active_topic_name"),
+                "workflow": state.get("workflow"),
+            }
+
         state["relevant_memory"] = retrieve_relevant_student_memory(
             knowledge_profile=state.get("knowledge_profile"),
             goal_summary=goal_summary,
             active_misconceptions=state.get("active_misconceptions"),
             learning_preferences=state.get("learning_preferences") or state.get("student_preferences"),
             previous_teaching_strategy=state.get("previous_teaching_strategy") or state.get("teaching_strategy"),
+            pending_tasks=pending_tasks_compact,
+            last_meaningful_activity=last_activity,
         )
+
+    @staticmethod
+    def decide_autonomous_task_agent_action(task_type: str) -> Dict[str, str]:
+        """Deterministically route persistent task types to their target agent without LLM calls."""
+        mapping = {
+            "revision_due": {"agent": "quiz_agent", "workflow": WorkflowType.QUIZ_GENERATION.value},
+            "resume_quiz": {"agent": "evaluation_agent", "workflow": WorkflowType.EVALUATION_WITH_REMEDIATION.value},
+            "practice_misconception": {"agent": "teaching_agent", "workflow": WorkflowType.CONCEPT_REMEDIATION.value},
+            "revisit_weak_concept": {"agent": "teaching_agent", "workflow": WorkflowType.CONCEPT_REMEDIATION.value},
+            "complete_milestone": {"agent": "quiz_agent", "workflow": WorkflowType.QUIZ_GENERATION.value},
+            "continue_goal": {"agent": "study_planner", "workflow": WorkflowType.STUDY_PLANNING.value},
+        }
+        return mapping.get(task_type, {"agent": "orchestrator", "workflow": WorkflowType.DIRECT_TEACHING.value})
 
     async def _hydrate_goal_proposal_preview(
         self,

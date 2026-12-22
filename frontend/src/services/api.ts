@@ -139,6 +139,27 @@ export interface CompanionTurnContext {
   suggested_actions?: CompanionSuggestedAction[];
 }
 
+export interface ProactiveLearningTask {
+  task_id: string;
+  task_type: string;
+  status: string;
+  topic_id?: string | null;
+  plan_id?: string | null;
+  title: string;
+  title_en?: string;
+  title_te?: string;
+  reason: string;
+  reason_en?: string;
+  reason_te?: string;
+  recommended_agent?: string;
+  priority?: number;
+  requires_consent?: boolean;
+  scheduled_for?: string | null;
+  snoozed_until?: string | null;
+  expires_at?: string | null;
+  difficulty?: string | null;
+}
+
 export interface CompanionBriefResponse {
   student_id: string;
   student_nickname: string;
@@ -166,6 +187,7 @@ export interface CompanionBriefResponse {
     scheduled_date?: string | null;
   } | null;
   active_goal?: LearningGoalSummary | null;
+  proactive_tasks?: ProactiveLearningTask[];
   knowledge_totals?: {
     topics_started: number;
     topics_strong: number;
@@ -1278,6 +1300,95 @@ export async function confirmLearningGoal(
   auth?: StudentAuthContext
 ): Promise<{ status: string; active_goal: LearningGoalSummary | null }> {
   const response = await fetchWithAuth(`${BASE_URL}/tutor/goals/${encodeURIComponent(planId)}/confirm`, {
+    method: 'POST',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function getLearningTasks(
+  auth?: StudentAuthContext,
+  includeClosed = false
+): Promise<{ tasks: ProactiveLearningTask[] }> {
+  const url = includeClosed ? `${BASE_URL}/tutor/tasks?include_closed=true` : `${BASE_URL}/tutor/tasks`;
+  const response = await fetchWithAuth(url, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function startLearningTask(
+  taskId: string,
+  auth?: StudentAuthContext
+): Promise<{
+  task: ProactiveLearningTask;
+  suggested_prompt: string;
+  topic_id?: string | null;
+  plan_id?: string | null;
+  recommended_agent?: string;
+}> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/tasks/${encodeURIComponent(taskId)}/start`, {
+    method: 'POST',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function snoozeLearningTask(
+  taskId: string,
+  minutes = 60,
+  auth?: StudentAuthContext
+): Promise<{ status: string; task: ProactiveLearningTask }> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/tasks/${encodeURIComponent(taskId)}/snooze`, {
+    method: 'POST',
+    auth,
+    body: JSON.stringify({ minutes }),
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function dismissLearningTask(
+  taskId: string,
+  auth?: StudentAuthContext
+): Promise<{ status: string; task: ProactiveLearningTask }> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/tasks/${encodeURIComponent(taskId)}/dismiss`, {
     method: 'POST',
     auth,
     isJson: true,

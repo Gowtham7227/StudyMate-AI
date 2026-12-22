@@ -184,7 +184,7 @@ async def test_correct_schema_is_noop_and_passes_migrations(tmp_path):
 
     eng = create_async_engine(f"sqlite+aiosqlite:///{db_file}", connect_args={"check_same_thread": False})
     applied = await run_migrations(target_engine=eng)
-    assert applied == ["0001_initial_schema", "0002_portable_indexes_and_triggers"]
+    assert applied == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
     await eng.dispose()
 
     assert _snapshot_rows(db_file) == before
@@ -242,7 +242,7 @@ async def test_missing_fk_drift_repaired_preserving_data_constraints_and_indexes
     # Now run_migrations succeeds cleanly and stamps revisions
     eng_post = create_async_engine(f"sqlite+aiosqlite:///{db_file}", connect_args={"check_same_thread": False})
     applied = await run_migrations(target_engine=eng_post)
-    assert applied == ["0001_initial_schema", "0002_portable_indexes_and_triggers"]
+    assert applied == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
     await eng_post.dispose()
 
 
@@ -332,7 +332,7 @@ async def test_duplicate_repair_and_duplicate_migration_execution_are_idempotent
     eng = create_async_engine(f"sqlite+aiosqlite:///{db_file}", connect_args={"check_same_thread": False})
     run1 = await run_migrations(target_engine=eng)
     run2 = await run_migrations(target_engine=eng)
-    assert run1 == ["0001_initial_schema", "0002_portable_indexes_and_triggers"]
+    assert run1 == ["0001_initial_schema", "0002_portable_indexes_and_triggers", "0003_autonomous_learning_runtime"]
     assert run2 == []
     await eng.dispose()
 

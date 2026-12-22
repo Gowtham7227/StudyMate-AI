@@ -16,6 +16,9 @@ import {
   executeTutorTurn,
   getTutorCompanionBrief,
   confirmLearningGoal,
+  startLearningTask,
+  snoozeLearningTask,
+  dismissLearningTask,
   registerStudent,
   logoutStudent,
   refreshTokens,
@@ -24,6 +27,7 @@ import {
   onAuthChange,
   CompanionBriefResponse,
   CompanionSuggestedAction,
+  ProactiveLearningTask,
   StudentAuthContext,
   TutorTurnRequest,
   TutorTurnResponse,
@@ -97,6 +101,7 @@ export const VoicePipelineApp: React.FC = () => {
   } | null>(null);
   const [liveVoiceMode, setLiveVoiceMode] = useState<boolean>(false);
   const [confirmingGoal, setConfirmingGoal] = useState<boolean>(false);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [isTeluguUi, setIsTeluguUi] = useState<boolean>(() =>
     Boolean(student.preferredLanguage && student.preferredLanguage.toLowerCase().startsWith('te'))
   );
@@ -399,6 +404,69 @@ export const VoicePipelineApp: React.FC = () => {
     }
   };
 
+  const handleStartTask = async (task: ProactiveLearningTask) => {
+    if (busyTaskId || !isAuthenticated) return;
+    setBusyTaskId(task.task_id);
+    setPipelineError(null);
+    try {
+      const res = await startLearningTask(task.task_id, { token: authToken, csrfToken });
+      if (res.topic_id && !activeTopicId) {
+        setActiveTopicId(res.topic_id);
+      }
+      await submitTurnToTutor(res.suggested_prompt, {
+        topicIdOverride: res.topic_id || activeTopicId,
+        preserveAudioId: false,
+        returnToStepOnError: 'record',
+      });
+    } catch (err: any) {
+      setPipelineError(err.message || 'Unable to start learning task.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleSnoozeTask = async (taskId: string) => {
+    if (busyTaskId || !isAuthenticated) return;
+    setBusyTaskId(taskId);
+    setPipelineError(null);
+    try {
+      await snoozeLearningTask(taskId, 60, { token: authToken, csrfToken });
+      setCompanionBrief((prev) =>
+        prev
+          ? {
+              ...prev,
+              proactive_tasks: (prev.proactive_tasks || []).filter((t) => t.task_id !== taskId),
+            }
+          : prev
+      );
+    } catch (err: any) {
+      setPipelineError(err.message || 'Unable to snooze learning task.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
+  const handleDismissTask = async (taskId: string) => {
+    if (busyTaskId || !isAuthenticated) return;
+    setBusyTaskId(taskId);
+    setPipelineError(null);
+    try {
+      await dismissLearningTask(taskId, { token: authToken, csrfToken });
+      setCompanionBrief((prev) =>
+        prev
+          ? {
+              ...prev,
+              proactive_tasks: (prev.proactive_tasks || []).filter((t) => t.task_id !== taskId),
+            }
+          : prev
+      );
+    } catch (err: any) {
+      setPipelineError(err.message || 'Unable to dismiss learning task.');
+    } finally {
+      setBusyTaskId(null);
+    }
+  };
+
   const handleStartNewTurn = () => {
     setActiveAudioId(null);
     setRawTranscript('');
@@ -668,6 +736,10 @@ export const VoicePipelineApp: React.FC = () => {
             onSelectSuggestion={handleSelectSuggestion}
             onConfirmGoal={handleConfirmGoal}
             isConfirmingGoal={confirmingGoal}
+            onStartTask={handleStartTask}
+            onSnoozeTask={handleSnoozeTask}
+            onDismissTask={handleDismissTask}
+            busyTaskId={busyTaskId}
           />
 
           {/* Previous Conversational History Stream (never duplicates active turn's tutor canvas) */}

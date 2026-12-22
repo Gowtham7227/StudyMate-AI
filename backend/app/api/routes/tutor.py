@@ -245,6 +245,26 @@ async def create_or_propose_learning_goal(
         session=db,
         student_id=current_student.id,
     )
+    try:
+        from backend.app.services.learning_runtime_service import LearningRuntimeService
+
+        p = goal_res["plan"]
+        ms = (summary or {}).get("focus_milestone") or (summary or {}).get("next_milestone")
+        ev_type = "goal_confirmed" if p.status == "active" else "goal_created"
+        await LearningRuntimeService.emit_and_process_event(
+            db,
+            student_id=current_student.id,
+            event_type=ev_type,
+            idempotency_key=f"{ev_type}:{p.id}",
+            plan_id=p.id,
+            topic_id=ms.get("topic_id") if isinstance(ms, dict) else None,
+            payload={
+                "goal_title": p.title,
+                "awaiting_confirmation": p.status == "paused",
+            },
+        )
+    except Exception:
+        pass
     await db.commit()
     return {
         "created": bool(goal_res.get("created")),
@@ -276,8 +296,141 @@ async def confirm_learning_goal(
         session=db,
         student_id=current_student.id,
     )
+    try:
+        from backend.app.services.learning_runtime_service import LearningRuntimeService
+
+        ms = (summary or {}).get("focus_milestone") or (summary or {}).get("next_milestone")
+        await LearningRuntimeService.emit_and_process_event(
+            db,
+            student_id=current_student.id,
+            event_type="goal_confirmed",
+            idempotency_key=f"goal_confirmed:{plan.id}",
+            plan_id=plan.id,
+            topic_id=ms.get("topic_id") if isinstance(ms, dict) else None,
+            payload={"goal_title": plan.title, "awaiting_confirmation": False},
+        )
+    except Exception:
+        pass
     await db.commit()
     return {"status": "confirmed", "active_goal": summary}
+
+
+class TutorTaskSnoozeRequest(BaseModel):
+    minutes: int = Field(default=60, ge=5, le=10080)
+
+
+@router.get("/tasks")
+async def list_learning_tasks(
+    include_closed: bool = False,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """List persistent, strictly student-isolated autonomous learning tasks."""
+    from backend.app.services.learning_runtime_service import (
+        LearningRuntimeService,
+        serialize_task_for_student,
+    )
+
+    if not include_closed:
+        await LearningRuntimeService.sync_student_learning_tasks(
+            db, student_id=current_student.id
+        )
+        await db.commit()
+    rows = await LearningRuntimeService.list_student_tasks(
+        db,
+        student_id=current_student.id,
+        include_closed=include_closed,
+    )
+    return {
+        "tasks": [
+            serialize_task_for_student(r, language=current_student.preferred_language)
+            for r in rows
+        ]
+    }
+
+
+@router.post("/tasks/{task_id}/start")
+async def start_learning_task(
+    task_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Mark an eligible student learning task active and return companion resume context."""
+    from backend.app.services.learning_runtime_service import LearningRuntimeService
+
+    res = await LearningRuntimeService.start_or_resume_task(
+        db,
+        student_id=current_student.id,
+        task_id=task_id,
+        language=current_student.preferred_language,
+    )
+    if res is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Learning task not found or cannot be started.",
+        )
+    await db.commit()
+    return res
+
+
+@router.post("/tasks/{task_id}/snooze")
+async def snooze_learning_task(
+    task_id: str,
+    req: TutorTaskSnoozeRequest,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Snooze a proactive learning task for the authenticated student."""
+    from backend.app.services.learning_runtime_service import (
+        LearningRuntimeService,
+        serialize_task_for_student,
+    )
+
+    task = await LearningRuntimeService.snooze_task(
+        db,
+        student_id=current_student.id,
+        task_id=task_id,
+        snooze_minutes=req.minutes,
+    )
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Learning task not found.",
+        )
+    await db.commit()
+    return {
+        "status": "snoozed",
+        "task": serialize_task_for_student(task, language=current_student.preferred_language),
+    }
+
+
+@router.post("/tasks/{task_id}/dismiss")
+async def dismiss_learning_task(
+    task_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Dismiss a proactive learning task for the authenticated student."""
+    from backend.app.services.learning_runtime_service import (
+        LearningRuntimeService,
+        serialize_task_for_student,
+    )
+
+    task = await LearningRuntimeService.dismiss_task(
+        db,
+        student_id=current_student.id,
+        task_id=task_id,
+    )
+    if task is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Learning task not found.",
+        )
+    await db.commit()
+    return {
+        "status": "dismissed",
+        "task": serialize_task_for_student(task, language=current_student.preferred_language),
+    }
 
 
 @router.get("/companion-brief")
@@ -288,17 +441,19 @@ async def get_tutor_companion_brief(
 ) -> Dict[str, Any]:
     """
     Return proactive, student-isolated tutor greeting, unfinished activity, adaptive
-    recommendation, and contextual conversation starters.
+    recommendation, persistent learning tasks, and contextual conversation starters.
     """
     safe_topic_id: Optional[str] = None
     if active_topic_id:
         if await CurriculumService.validate_topic_alignment(db, current_student.id, active_topic_id):
             safe_topic_id = active_topic_id
-    return await build_companion_brief(
+    brief = await build_companion_brief(
         session=db,
         student=current_student,
         active_topic_id=safe_topic_id,
     )
+    await db.commit()
+    return brief
 
 def is_duplicate_answer_unique_violation(err: IntegrityError) -> bool:
     """
@@ -1016,7 +1171,7 @@ async def execute_tutor_turn(
                     has_active_misconceptions=has_active_misc,
                     now=now,
                 )
-                await AutonomousGoalService.reconcile_milestone_progress(
+                ms_rec = await AutonomousGoalService.reconcile_milestone_progress(
                     db,
                     student_id=current_student.id,
                     evaluated_topic_id=target_topic_id,
@@ -1030,11 +1185,51 @@ async def execute_tutor_turn(
                 if refreshed_goal is not None:
                     result_state["learning_goal_state"] = refreshed_goal
 
+                try:
+                    from backend.app.services.learning_runtime_service import LearningRuntimeService
+
+                    await LearningRuntimeService.emit_and_process_event(
+                        db,
+                        student_id=current_student.id,
+                        event_type="quiz_evaluated",
+                        idempotency_key=f"quiz_evaluated:{turn_id}",
+                        topic_id=target_topic_id,
+                        payload={
+                            "is_correct": bool(eval_res.get("is_correct", False)),
+                            "score": float(eval_res.get("score", 0.0)),
+                            "topic_title": result_state.get("active_topic_name"),
+                        },
+                        now=now,
+                    )
+                    if eval_res.get("misconception") and (not eval_res.get("is_correct", False) or float(eval_res.get("score", 0.0)) < 0.6):
+                        await LearningRuntimeService.emit_and_process_event(
+                            db,
+                            student_id=current_student.id,
+                            event_type="misconception_detected",
+                            idempotency_key=f"misconception:{turn_id}",
+                            topic_id=target_topic_id,
+                            payload={"topic_title": result_state.get("active_topic_name"), "occurrence_count": 2 if session.remediation_count >= 2 else 1},
+                            now=now,
+                        )
+                    if ms_rec.get("updated_milestones"):
+                        await LearningRuntimeService.emit_and_process_event(
+                            db,
+                            student_id=current_student.id,
+                            event_type="milestone_completed",
+                            idempotency_key=f"milestone_done:{target_topic_id}:{ms_rec['updated_milestones'][0]}",
+                            topic_id=target_topic_id,
+                            plan_id=(refreshed_goal or {}).get("plan_id"),
+                            payload={"topic_title": result_state.get("active_topic_name")},
+                            now=now,
+                        )
+                except Exception:
+                    pass
+
         # 10. Commit boundary goal proposal / confirmation prepared during read-only graph execution
         pending_confirm_id = result_state.get("_pending_goal_confirm_id")
         pending_goal_prop = result_state.get("_pending_goal_proposal")
         if pending_confirm_id:
-            await AutonomousGoalService.confirm_goal(
+            conf_plan = await AutonomousGoalService.confirm_goal(
                 db,
                 student_id=current_student.id,
                 plan_id=str(pending_confirm_id),
@@ -1046,8 +1241,25 @@ async def execute_tutor_turn(
             )
             if refreshed_goal is not None:
                 result_state["learning_goal_state"] = refreshed_goal
+            if conf_plan is not None:
+                try:
+                    from backend.app.services.learning_runtime_service import LearningRuntimeService
+
+                    ms = (refreshed_goal or {}).get("focus_milestone") or (refreshed_goal or {}).get("next_milestone")
+                    await LearningRuntimeService.emit_and_process_event(
+                        db,
+                        student_id=current_student.id,
+                        event_type="goal_confirmed",
+                        idempotency_key=f"goal_confirmed:{conf_plan.id}",
+                        plan_id=conf_plan.id,
+                        topic_id=ms.get("topic_id") if isinstance(ms, dict) else None,
+                        payload={"goal_title": conf_plan.title, "awaiting_confirmation": False},
+                        now=now,
+                    )
+                except Exception:
+                    pass
         elif isinstance(pending_goal_prop, dict) and pending_goal_prop.get("title"):
-            await AutonomousGoalService.propose_or_create_goal(
+            prop_res = await AutonomousGoalService.propose_or_create_goal(
                 db,
                 current_student,
                 title=str(pending_goal_prop["title"]),
@@ -1064,6 +1276,25 @@ async def execute_tutor_turn(
             )
             if refreshed_goal is not None:
                 result_state["learning_goal_state"] = refreshed_goal
+            if prop_res.get("plan") is not None:
+                try:
+                    from backend.app.services.learning_runtime_service import LearningRuntimeService
+
+                    p = prop_res["plan"]
+                    ms = (refreshed_goal or {}).get("focus_milestone") or (refreshed_goal or {}).get("next_milestone")
+                    ev_type = "goal_confirmed" if p.status == "active" else "goal_created"
+                    await LearningRuntimeService.emit_and_process_event(
+                        db,
+                        student_id=current_student.id,
+                        event_type=ev_type,
+                        idempotency_key=f"{ev_type}:{p.id}",
+                        plan_id=p.id,
+                        topic_id=ms.get("topic_id") if isinstance(ms, dict) else None,
+                        payload={"goal_title": p.title, "awaiting_confirmation": p.status == "paused"},
+                        now=now,
+                    )
+                except Exception:
+                    pass
 
         commit_attempted = True
         await safe_commit_audio_artifacts_batch(

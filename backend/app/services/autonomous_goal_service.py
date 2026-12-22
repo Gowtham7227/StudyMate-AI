@@ -839,6 +839,8 @@ def retrieve_relevant_student_memory(
     active_misconceptions: Optional[List[Dict[str, Any]]] = None,
     learning_preferences: Optional[Dict[str, Any]] = None,
     previous_teaching_strategy: Optional[str] = None,
+    pending_tasks: Optional[List[Dict[str, Any]]] = None,
+    last_meaningful_activity: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
     """
     Assemble a strictly bounded, privacy-safe relevant memory slice for agent execution.
@@ -849,7 +851,7 @@ def retrieve_relevant_student_memory(
         {
             "topic_id": w.get("topic_id"),
             "topic_title": w.get("topic_title"),
-            "mastery_status": w.get("mastery_status"),
+            "mastery_status": w.get("mastery_status") or w.get("status"),
         }
         for w in (kp.get("weak_topics") or [])[:3]
         if w.get("topic_id")
@@ -871,6 +873,17 @@ def retrieve_relevant_student_memory(
         }
         for m in misc_source[:3]
     ]
+    safe_tasks = [
+        {
+            "task_id": t.get("task_id"),
+            "task_type": t.get("task_type"),
+            "topic_id": t.get("topic_id"),
+            "recommended_agent": t.get("recommended_agent"),
+            "priority": t.get("priority"),
+        }
+        for t in (pending_tasks or [])[:3]
+        if isinstance(t, dict) and t.get("task_id")
+    ]
     prefs = learning_preferences or {}
     focus_ms = (goal_summary or {}).get("focus_milestone") or (goal_summary or {}).get("next_milestone")
     return {
@@ -884,6 +897,8 @@ def retrieve_relevant_student_memory(
         "weak_topics": weak,
         "strong_topics": strong,
         "active_misconceptions": safe_miscs,
+        "pending_tasks": safe_tasks,
+        "last_meaningful_activity": last_meaningful_activity,
         "preferred_language": prefs.get("preferred_language"),
         "preferred_style": prefs.get("explanation_style") or prefs.get("preferred_style"),
         "previous_teaching_strategy": previous_teaching_strategy,

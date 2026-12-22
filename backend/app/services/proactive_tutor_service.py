@@ -249,6 +249,26 @@ async def build_companion_brief(
         }
     )
 
+    proactive_tasks: List[Dict[str, Any]] = []
+    try:
+        from backend.app.services.learning_runtime_service import (
+            LearningRuntimeService,
+            serialize_task_for_student,
+        )
+
+        synced = await LearningRuntimeService.sync_student_learning_tasks(
+            session,
+            student_id=student.id,
+            knowledge_profile=kp,
+            goal_summary=goal_summary,
+            now=ref_now,
+        )
+        proactive_tasks = [
+            serialize_task_for_student(t, language=eff_lang) for t in synced[:4]
+        ]
+    except Exception:
+        proactive_tasks = []
+
     return {
         "student_id": student.id,
         "student_nickname": student.nickname,
@@ -265,6 +285,7 @@ async def build_companion_brief(
         "adaptive_recommendation": safe_rec,
         "next_milestone": next_milestone,
         "active_goal": goal_summary,
+        "proactive_tasks": proactive_tasks,
         "knowledge_totals": {
             "topics_started": topics_started,
             "topics_strong": int(totals.get("topics_strong") or 0),

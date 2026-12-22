@@ -1230,6 +1230,26 @@ async def commit_evaluation_and_memory_atomic(
                                     evaluated_topic_id=target_topic_id,
                                     now=now,
                                 )
+                                try:
+                                    from backend.app.services.learning_runtime_service import (
+                                        LearningRuntimeService,
+                                    )
+
+                                    await LearningRuntimeService.emit_and_process_event(
+                                        session,
+                                        student_id=student_id,
+                                        event_type="quiz_evaluated",
+                                        idempotency_key=f"voice_quiz_eval:{turn_id}",
+                                        topic_id=target_topic_id,
+                                        payload={
+                                            "is_correct": bool(eval_res.get("is_correct", False)),
+                                            "score": float(eval_res.get("score", 0.0)),
+                                            "topic_title": topic_row.chapter_title,
+                                        },
+                                        now=now,
+                                    )
+                                except Exception:
+                                    pass
 
                     return remediation_limit_reached
                 except IntegrityError as integrity_err:

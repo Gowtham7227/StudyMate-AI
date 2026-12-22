@@ -50,6 +50,10 @@ from backend.app.services.audio_cleanup_scheduler import (
     start_audio_cleanup_scheduler,
     stop_audio_cleanup_scheduler,
 )
+from backend.app.services.learning_runtime_scheduler import (
+    start_learning_runtime_scheduler,
+    stop_learning_runtime_scheduler,
+)
 from backend.app.services.voice_coordinator import get_voice_session_coordinator
 from backend.app.services.audio_storage import get_audio_storage_provider
 from backend.app.services.job_coordinator import get_job_coordinator
@@ -149,6 +153,7 @@ async def lifespan(app: FastAPI):
     app.state.provider_health = get_provider_health_registry()
     app.state.telemetry_sink = get_operational_telemetry_sink()
     start_audio_cleanup_scheduler(app)
+    start_learning_runtime_scheduler(app)
 
     try:
         # Check for test mock AI services override (strict environments already blocked above)
@@ -271,6 +276,11 @@ async def lifespan(app: FastAPI):
                 await stop_audio_cleanup_scheduler(app)
             except Exception as sched_err:
                 logger.warning("Error stopping audio cleanup scheduler: %s", sanitize_error_for_log(sched_err))
+
+            try:
+                await stop_learning_runtime_scheduler(app)
+            except Exception as rt_err:
+                logger.warning("Error stopping learning runtime scheduler: %s", sanitize_error_for_log(rt_err))
 
             job_coord = getattr(app.state, "job_coordinator", None)
             if job_coord is not None:

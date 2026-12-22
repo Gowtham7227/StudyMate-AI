@@ -307,4 +307,98 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(screen.getByTestId('turn-goal-pill')).toHaveTextContent('0/3');
     });
   });
+
+  it('renders proactive learning tasks with start, snooze, and dismiss student controls', async () => {
+    const token = makeValidJwt('std_f_tasks');
+    localStorage.setItem('tutor_access_token', token);
+    localStorage.setItem('tutor_csrf_token', 'csrf_f_1');
+    localStorage.setItem(
+      'tutor_student_profile',
+      JSON.stringify({
+        id: 'std_f_tasks',
+        nickname: 'Saanvi',
+        educationLevel: 'school',
+        gradeOrYear: 10,
+        preferredLanguage: 'en-IN',
+      })
+    );
+
+    vi.spyOn(api, 'getTutorCompanionBrief').mockResolvedValueOnce({
+      student_id: 'std_f_tasks',
+      student_nickname: 'Saanvi',
+      preferred_language: 'en-IN',
+      greeting: 'Hi Saanvi! Your revision is due.',
+      proactive_action: { action_type: 'spaced_revision' },
+      proactive_tasks: [
+        {
+          task_id: 'tsk_rev_1',
+          task_type: 'revision_due',
+          status: 'scheduled',
+          topic_id: 'top_math_10_quad',
+          title: 'Revision due: Quadratic Equations',
+          title_en: 'Revision due: Quadratic Equations',
+          title_te: 'పునశ్చరణ సమయం: వర్గ సమీకరణాలు',
+          reason: 'Your spaced repetition review is due.',
+          reason_en: 'Your spaced repetition review is due.',
+          reason_te: 'పునశ్చరణ సమయం వచ్చింది.',
+          recommended_agent: 'quiz_agent',
+        },
+        {
+          task_id: 'tsk_weak_2',
+          task_type: 'revisit_weak_concept',
+          status: 'scheduled',
+          topic_id: 'top_phy_10_light',
+          title: 'Revisit concept: Light',
+          title_en: 'Revisit concept: Light',
+          title_te: 'భావనను మళ్లీ అభ్యాసం చేయండి: Light',
+          reason: 'Reinforce weak fundamentals.',
+          recommended_agent: 'teaching_agent',
+        },
+      ],
+      suggested_prompts: [],
+    });
+
+    const snoozeSpy = vi.spyOn(api, 'snoozeLearningTask').mockResolvedValueOnce({
+      status: 'snoozed',
+      task: {
+        task_id: 'tsk_rev_1',
+        task_type: 'revision_due',
+        status: 'scheduled',
+        title: 'Revision due: Quadratic Equations',
+        reason: 'Your spaced repetition review is due.',
+      },
+    });
+    const dismissSpy = vi.spyOn(api, 'dismissLearningTask').mockResolvedValueOnce({
+      status: 'dismissed',
+      task: {
+        task_id: 'tsk_weak_2',
+        task_type: 'revisit_weak_concept',
+        status: 'dismissed',
+        title: 'Revisit concept: Light',
+        reason: 'Reinforce weak fundamentals.',
+      },
+    });
+
+    render(<VoicePipelineApp />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('proactive-tasks-strip')).toBeInTheDocument();
+      expect(screen.getByTestId('proactive-task-tsk_rev_1')).toBeInTheDocument();
+      expect(screen.getByTestId('proactive-task-tsk_weak_2')).toBeInTheDocument();
+    });
+
+    // Snooze first task
+    fireEvent.click(screen.getByTestId('task-snooze-btn-tsk_rev_1'));
+    await waitFor(() => {
+      expect(snoozeSpy).toHaveBeenCalledWith('tsk_rev_1', 60, expect.objectContaining({ token }));
+      expect(screen.queryByTestId('proactive-task-tsk_rev_1')).not.toBeInTheDocument();
+    });
+
+    // Dismiss second task
+    fireEvent.click(screen.getByTestId('task-dismiss-btn-tsk_weak_2'));
+    await waitFor(() => {
+      expect(dismissSpy).toHaveBeenCalledWith('tsk_weak_2', expect.objectContaining({ token }));
+      expect(screen.queryByTestId('proactive-task-tsk_weak_2')).not.toBeInTheDocument();
+    });
+  });
 });
