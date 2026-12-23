@@ -104,6 +104,7 @@ def clean_latex_math_for_speech(formula: str) -> str:
 
     # Operators & symbols
     text = re.sub(r"\\cdot|\\times", " times ", text)
+    text = re.sub(r"\\div", " divided by ", text)
     text = re.sub(r"\\pm", " plus or minus ", text)
     text = re.sub(r"\\neq", " is not equal to ", text)
     text = re.sub(r"\\leq", " is less than or equal to ", text)
@@ -114,6 +115,12 @@ def clean_latex_math_for_speech(formula: str) -> str:
     text = re.sub(r"\\sum", " sum of ", text)
     text = re.sub(r"\\int", " integral of ", text)
     text = re.sub(r"\\infty", " infinity ", text)
+
+    # ASCII inequalities and explicit multiplication inside formulas
+    text = text.replace("<=", " is less than or equal to ")
+    text = text.replace(">=", " is greater than or equal to ")
+    text = text.replace("!=", " is not equal to ")
+    text = re.sub(r"\s*\*\s*", " times ", text)
 
     # Basic arithmetic and relation operators
     text = re.sub(r"\s*\+\s*", " plus ", text)
@@ -147,21 +154,32 @@ def clean_text_for_speech(text: str) -> str:
 
     cleaned = text
 
-    # 1. Convert Display Equations: $$ ... $$
+    # 0. Strip code fences (including JSON payload blocks) and raw JSON objects before math/markdown passes
+    cleaned = re.sub(r"```[a-zA-Z0-9_-]*\n?.*?```", " ", cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"\{\s*\"[A-Za-z0-9_]+\"\s*:\s*.*?\}", " ", cleaned, flags=re.DOTALL)
+
+    # 0b. Convert Markdown links [label](https://...) -> label and strip raw URLs / HTML tags
+    cleaned = re.sub(r"\[([^\]]+)\]\((?:https?://|/)[^)]+\)", r"\1", cleaned)
+    cleaned = re.sub(r"https?://\S+", " ", cleaned)
+    cleaned = re.sub(r"</?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^>]*)?>", " ", cleaned)
+
+    # 1. Convert Display Equations: $$ ... $$ and \[ ... \]
     def replace_display_equation(match):
         formula = match.group(1)
         spoken = clean_latex_math_for_speech(formula)
         return f" . {spoken} . " if spoken else ""
 
     cleaned = re.sub(r"\$\$(.*?)\$\$", replace_display_equation, cleaned, flags=re.DOTALL)
+    cleaned = re.sub(r"\\\[(.*?)\\\]", replace_display_equation, cleaned, flags=re.DOTALL)
 
-    # 2. Convert Inline Math: $ ... $
+    # 2. Convert Inline Math: $ ... $ and \( ... \)
     def replace_inline_math(match):
         formula = match.group(1)
         spoken = clean_latex_math_for_speech(formula)
         return f" {spoken} " if spoken else ""
 
     cleaned = re.sub(r"\$([^\$\n]+)\$", replace_inline_math, cleaned)
+    cleaned = re.sub(r"\\\((.*?)\\\)", replace_inline_math, cleaned)
 
     # 3. Strip Markdown headers: ### Heading -> Heading
     cleaned = re.sub(r"^#{1,6}\s+", "", cleaned, flags=re.MULTILINE)
@@ -204,6 +222,57 @@ def clean_text_for_speech(text: str) -> str:
     cleaned = re.sub(r"\s+", " ", cleaned)
 
     return cleaned.strip()
+
+
+_TANGLISH_MARKERS_RE = re.compile(
+    r"\b("
+    r"mawa|cheppu|cheppandi|ardham|ento|enduku|ela|naku|naaku|meeru|nuvvu|"
+    r"chala|ledhu|ledu|kaadu|kadu|avunu|konchem|bagundi|telugu\s+lo|malli"
+    r")\b",
+    re.IGNORECASE,
+)
+
+
+def detect_spoken_language_mode(
+    text: Optional[str],
+    preferred_language: Optional[str] = None,
+) -> str:
+    """
+    Classify student/tutor text into spoken interaction mode:
+    - 'te-IN' when Telugu Unicode script is present
+    - 'tanglish' when romanized Telugu conversational markers appear
+    - 'en-IN' otherwise (or preferred non-auto locale if script matches)
+    """
+    sample = (text or "").strip()
+    if any("\u0C00" <= ch <= "\u0C7F" for ch in sample):
+        return "te-IN"
+    if sample and _TANGLISH_MARKERS_RE.search(sample):
+        return "tanglish"
+    if preferred_language and preferred_language not in {"indic-auto", "auto"}:
+        pref_low = preferred_language.lower()
+        if pref_low.startswith("te") and not sample:
+            return "te-IN"
+        if pref_low.startswith("te") and any(ord(c) > 127 for c in sample):
+            return "te-IN"
+    return "en-IN"
+
+
+def resolve_tts_language_for_speech(
+    speech_text: Optional[str],
+    preferred_language: Optional[str] = None,
+) -> str:
+    """
+    Resolve TTS synthesis locale matching the actual script of `speech_text`:
+    Gnani Timbre requires 'te-IN' for Telugu script and 'en-IN' for English/Tanglish Latin text.
+    """
+    sample = speech_text or ""
+    if any("\u0C00" <= ch <= "\u0C7F" for ch in sample):
+        return "te-IN"
+    if sample.strip():
+        return "en-IN"
+    if preferred_language and preferred_language.lower().startswith("te"):
+        return "te-IN"
+    return "en-IN"
 
 
 def truncate_speech_text_safely(speech_text: str, max_chars: int = MAX_TTS_SPEECH_CHARS) -> str:

@@ -991,4 +991,106 @@ describe('StreamingVoiceSession UI Component', () => {
     // Must exit speaking state cleanly after TTS failure
     expect(screen.getByTestId('turn-state-badge').textContent).not.toContain('Speaking');
   });
+
+  it('handles voice_state, voice_telemetry, and switching cleanly to text while forwarding transcript continuity', async () => {
+    const sockets: any[] = [];
+    class MockWebSocket {
+      static CONNECTING = 0;
+      static OPEN = 1;
+      readyState = 1;
+      binaryType = 'arraybuffer';
+      onopen: (() => void) | null = null;
+      onmessage: ((e: MessageEvent) => void) | null = null;
+      onerror: ((e: any) => void) | null = null;
+      onclose: ((e: any) => void) | null = null;
+      close = vi.fn().mockImplementation(() => {
+        this.readyState = 3;
+      });
+      send = vi.fn();
+      constructor(_url: string) {
+        sockets.push(this);
+        setTimeout(() => this.onopen?.(), 0);
+      }
+    }
+    (window as any).WebSocket = MockWebSocket;
+
+    const onTurnComplete = vi.fn();
+    const onSwitchToText = vi.fn();
+
+    render(
+      <StreamingVoiceSession
+        token="test_jwt_token"
+        wsUrl="ws://localhost:8000/api/v1/voice/stream"
+        initialSessionId="sess_l_ui"
+        onTurnComplete={onTurnComplete}
+        onSwitchToText={onSwitchToText}
+      />
+    );
+
+    fireEvent.click(screen.getByTestId('connect-btn'));
+    await waitFor(() => expect(sockets.length).toBe(1));
+    const ws = sockets[0];
+
+    act(() => {
+      ws.onmessage?.({
+        data: JSON.stringify({ event_type: 'auth_success', student_id: 'std_1', session_id: 'sess_l_ui' }),
+      } as MessageEvent);
+      ws.onmessage?.({
+        data: JSON.stringify({
+          event_type: 'stt_final',
+          turn_id: 'turn_l_ui',
+          session_id: 'sess_l_ui',
+          text: 'Mawa Pythagoras theorem cheppu',
+        }),
+      } as MessageEvent);
+      ws.onmessage?.({
+        data: JSON.stringify({
+          event_type: 'voice_state',
+          state: 'evaluating_response',
+          session_id: 'sess_l_ui',
+          turn_id: 'turn_l_ui',
+          awaits_response: true,
+        }),
+      } as MessageEvent);
+    });
+
+    expect(screen.getByTestId('turn-state-badge').textContent).toContain('Evaluating your answer');
+    expect(screen.getByTestId('voice-awaiting-badge')).toBeDefined();
+
+    act(() => {
+      ws.onmessage?.({
+        data: JSON.stringify({
+          event_type: 'tutor_response_ready',
+          turn_id: 'turn_l_ui',
+          session_id: 'sess_l_ui',
+          turn_gen_id: 2,
+          agent_name: 'TeacherAgent',
+          response_text: 'In a right triangle, $$a^2 + b^2 = c^2$$. Try an example?',
+          spoken_response: 'In a right triangle, a squared plus b squared equals c squared.',
+          awaits_response: true,
+        }),
+      } as MessageEvent);
+      ws.onmessage?.({
+        data: JSON.stringify({
+          event_type: 'voice_telemetry',
+          session_id: 'sess_l_ui',
+          turn_id: 'turn_l_ui',
+          outcome: 'completed',
+          end_to_end_ms: 482.4,
+          llm_calls: 1,
+        }),
+      } as MessageEvent);
+    });
+
+    expect(screen.getByTestId('turn-state-badge').textContent).toContain('Waiting for your answer');
+    expect(screen.getByTestId('voice-latency-badge').textContent).toContain('482ms');
+    expect(onTurnComplete).toHaveBeenCalledWith(
+      expect.objectContaining({ agentName: 'TeacherAgent' }),
+      expect.objectContaining({ finalTranscript: 'Mawa Pythagoras theorem cheppu', sessionId: 'sess_l_ui' })
+    );
+
+    fireEvent.click(screen.getByTestId('switch-to-text-btn'));
+    expect(ws.close).toHaveBeenCalledTimes(1);
+    expect(onSwitchToText).toHaveBeenCalledTimes(1);
+  });
 });

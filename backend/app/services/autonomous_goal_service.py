@@ -99,7 +99,10 @@ _CONFUSION_SIGNALS_RE = re.compile(
     r"still\s+confused|confused|did\s*not\s+understand|didn'?t\s+understand|"
     r"don'?t\s+understand|do\s+not\s+understand|don'?t\s+get\s+it|"
     r"makes\s+no\s+sense|still\s+stuck|explain\s+differently|"
-    r"another\s+way|different\s+way|simpler\s+way|lost\s+me|not\s+clear"
+    r"another\s+way|different\s+way|simpler\s+way|lost\s+me|not\s+clear|"
+    r"say\s+that\s+again|repeat\s+that|one\s+more\s+time|"
+    r"ardham\s+ka+ledu|ardham\s+avvaledu|ardham\s+ledu|"
+    r"malli\s+cheppu|malli\s+cheppandi|slow\s+ga\s+cheppu|konchem\s+clear\s+ga"
     r")\b",
     re.IGNORECASE,
 )

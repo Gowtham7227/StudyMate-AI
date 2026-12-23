@@ -26,7 +26,17 @@ export type TurnState =
   | 'generating'
   | 'speaking'
   | 'completed'
-  | 'interrupted';
+  | 'interrupted'
+  | 'waiting_for_response'
+  | 'evaluating_response'
+  | 'recovering';
+
+export interface VoiceLatencySummary {
+  endToEndMs?: number | null;
+  sttLatencyMs?: number | null;
+  ttsTtfbMs?: number | null;
+  outcome?: string;
+}
 
 function sanitizeUserErrorMessage(code?: string, rawMessage?: string): string {
   const normalized = (code || '').toUpperCase();
@@ -90,7 +100,13 @@ export interface StreamingVoiceSessionProps {
   token: string;
   wsUrl?: string;
   initialSessionId?: string;
-  onTurnComplete?: (tutorResponse: TutorResponseData) => void;
+  isTeluguUi?: boolean;
+  languageCode?: string;
+  onSwitchToText?: () => void;
+  onTurnComplete?: (
+    tutorResponse: TutorResponseData,
+    meta?: { finalTranscript?: string; sessionId?: string }
+  ) => void;
   className?: string;
 }
 
@@ -98,6 +114,9 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
   token,
   wsUrl,
   initialSessionId,
+  isTeluguUi = false,
+  languageCode = 'indic-auto',
+  onSwitchToText,
   onTurnComplete,
   className = '',
 }) => {
@@ -122,6 +141,8 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
   const [streamingAgentName, setStreamingAgentName] = useState<string>('TeacherAgent');
   const [tutorResponse, setTutorResponse] = useState<TutorResponseData | null>(null);
   const [warnings, setWarnings] = useState<StreamWarning[]>([]);
+  const [lastTurnLatency, setLastTurnLatency] = useState<VoiceLatencySummary | null>(null);
+  const [awaitsStudentAnswer, setAwaitsStudentAnswer] = useState<boolean>(false);
 
   // Refs for audio instances, socket, and lifecycle fencing
   const wsRef = useRef<WebSocket | null>(null);
@@ -131,6 +152,8 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
   const activeTurnIdRef = useRef<string>('');
   const sessionIdRef = useRef<string>(sessionId);
   const turnStateRef = useRef<TurnState>('idle');
+  const finalTranscriptRef = useRef<string>('');
+  const awaitsResponseRef = useRef<boolean>(false);
   const tutorResponseRef = useRef<TutorResponseData | null>(null);
   const isMountedRef = useRef<boolean>(true);
   const connectionSeqRef = useRef<number>(0);
@@ -268,7 +291,13 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
               recorderRef.current.setTutorSpeaking(false);
             }
             if (isMountedRef.current) {
-              updateTurnState(tutorResponseRef.current ? 'completed' : 'idle');
+              updateTurnState(
+                awaitsResponseRef.current
+                  ? 'waiting_for_response'
+                  : tutorResponseRef.current
+                    ? 'completed'
+                    : 'idle'
+              );
             }
           },
           onError: (err) => {
@@ -345,6 +374,7 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
           event_type: 'auth',
           token,
           session_id: sessionIdRef.current || undefined,
+          include_voice_state: true,
         };
         ws.send(JSON.stringify(authEvent));
       };
@@ -433,16 +463,53 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
           break;
 
         case 'stt_final':
+          finalTranscriptRef.current = data.text || '';
           setFinalTranscript(data.text);
           setPartialTranscript('');
           updateTurnState('processing_speech');
           break;
 
         case 'stt_completed':
-          updateTurnState('generating');
+          updateTurnState(awaitsResponseRef.current ? 'evaluating_response' : 'generating');
           if (recorderRef.current) {
             recorderRef.current.stop();
           }
+          break;
+
+        case 'voice_state': {
+          const nextAwaits = Boolean(data.awaits_response);
+          awaitsResponseRef.current = nextAwaits;
+          setAwaitsStudentAnswer(nextAwaits);
+          const srvState = String(data.state || '').toLowerCase();
+          if (srvState === 'waiting_for_response') {
+            if (!playerRef.current?.isPlayingAudio() && turnStateRef.current !== 'speaking') {
+              updateTurnState('waiting_for_response');
+            }
+          } else if (srvState === 'evaluating_response') {
+            updateTurnState('evaluating_response');
+          } else if (srvState === 'recovering') {
+            updateTurnState('recovering');
+          } else if (srvState === 'thinking') {
+            if (turnStateRef.current !== 'speaking') {
+              updateTurnState('generating');
+            }
+          } else if (srvState === 'processing') {
+            updateTurnState('processing_speech');
+          } else if (srvState === 'listening') {
+            updateTurnState('listening');
+          } else if (srvState === 'interrupted') {
+            updateTurnState('interrupted');
+          }
+          break;
+        }
+
+        case 'voice_telemetry':
+          setLastTurnLatency({
+            endToEndMs: typeof data.end_to_end_ms === 'number' ? data.end_to_end_ms : null,
+            sttLatencyMs: typeof data.stt_latency_ms === 'number' ? data.stt_latency_ms : null,
+            ttsTtfbMs: typeof data.tts_ttfb_ms === 'number' ? data.tts_ttfb_ms : null,
+            outcome: data.outcome,
+          });
           break;
 
         case 'tutor_text_delta': {
@@ -523,13 +590,19 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
             quizQuestion: data.quiz_question,
             evaluationResult: data.evaluation_result,
           };
+          const nextAwaitsFromReady = Boolean(data.awaits_response);
+          awaitsResponseRef.current = nextAwaitsFromReady;
+          setAwaitsStudentAnswer(nextAwaitsFromReady);
           updateTutorResponse(resp);
-          // For batch-only TTS providers or text-only turns, mark completed without claiming 'speaking'
+          // For batch-only TTS providers or text-only turns, mark completed (or waiting_for_response) without claiming 'speaking'
           if (turnStateRef.current !== 'speaking' && !playerRef.current?.isPlayingAudio()) {
-            updateTurnState('completed');
+            updateTurnState(nextAwaitsFromReady ? 'waiting_for_response' : 'completed');
           }
           if (onTurnComplete) {
-            onTurnComplete(resp);
+            onTurnComplete(resp, {
+              finalTranscript: finalTranscriptRef.current || undefined,
+              sessionId: data.session_id || sessionIdRef.current || undefined,
+            });
           }
           break;
         }
@@ -544,7 +617,7 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
 
         case 'tts_stream_completed':
           if (!playerRef.current?.isPlayingAudio() && turnStateRef.current === 'speaking') {
-            updateTurnState('completed');
+            updateTurnState(awaitsResponseRef.current ? 'waiting_for_response' : 'completed');
           }
           break;
 
@@ -632,6 +705,7 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
     setTurnGenId(nextGenId);
     setActiveTurnId(newTurnId);
     setPartialTranscript('');
+    finalTranscriptRef.current = '';
     setFinalTranscript('');
     resetStreamingTextState();
     updateTurnState('listening');
@@ -641,6 +715,7 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
         event_type: 'start_turn',
         turn_id: newTurnId,
         session_id: sessionIdRef.current,
+        language_code: languageCode || 'indic-auto',
         sample_rate: TARGET_SAMPLE_RATE,
       };
       wsRef.current.send(JSON.stringify(startTurnEvent));
@@ -765,19 +840,32 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
             role="status"
             aria-live="polite"
           >
-            {turnState === 'listening' && '🎤 Listening to you...'}
-            {turnState === 'processing_speech' && '🗣️ Processing speech...'}
-            {turnState === 'generating' && '🧠 Generating response...'}
-            {turnState === 'speaking' && '🔊 Speaking response...'}
-            {turnState === 'completed' && '✅ Response completed'}
-            {turnState === 'interrupted' && '⚡ Interrupted'}
-            {turnState === 'idle' && '✨ Ready'}
+            {turnState === 'listening' && (isTeluguUi ? '🎤 వింటున్నాను...' : '🎤 Listening to you...')}
+            {turnState === 'processing_speech' && (isTeluguUi ? '🗣️ మాటను గుర్తిస్తున్నాను...' : '🗣️ Processing speech...')}
+            {turnState === 'evaluating_response' && (isTeluguUi ? '📝 మీ సమాధానాన్ని పరిశీలిస్తున్నాను...' : '📝 Evaluating your answer...')}
+            {turnState === 'generating' && (isTeluguUi ? '🧠 సమాధానం సిద్ధం చేస్తున్నాను...' : '🧠 Generating response...')}
+            {turnState === 'speaking' && (isTeluguUi ? '🔊 మాట్లాడుతున్నాను...' : '🔊 Speaking response...')}
+            {turnState === 'waiting_for_response' && (isTeluguUi ? '⏳ మీ సమాధానం కోసం వేచి ఉన్నాను...' : '⏳ Waiting for your answer...')}
+            {turnState === 'completed' && (isTeluguUi ? '✅ సమాధానం పూర్తయింది' : '✅ Response completed')}
+            {turnState === 'interrupted' && (isTeluguUi ? '⚡ ఆపివేశాము' : '⚡ Interrupted')}
+            {turnState === 'recovering' && (isTeluguUi ? '🔄 కనెక్షన్ పునరుద్ధరిస్తున్నాను...' : '🔄 Recovering voice connection...')}
+            {turnState === 'idle' && (isTeluguUi ? '✨ సిద్ధంగా ఉన్నాను' : '✨ Ready')}
           </div>
         </div>
 
         <div className="session-meta">
           {sessionId && <span className="meta-item">Session: <code>{sessionId}</code></span>}
           {studentId && <span className="meta-item">Student: <code>{studentId}</code></span>}
+          {typeof lastTurnLatency?.endToEndMs === 'number' && (
+            <span className="meta-item" data-testid="voice-latency-badge">
+              Latency: <code>{Math.round(lastTurnLatency.endToEndMs)}ms</code>
+            </span>
+          )}
+          {awaitsStudentAnswer && (
+            <span className="meta-item" data-testid="voice-awaiting-badge">
+              {isTeluguUi ? 'సమాధానం చెప్పండి' : 'Your turn to answer'}
+            </span>
+          )}
         </div>
       </div>
 
@@ -804,7 +892,11 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
             disabled={connectionState === 'connecting'}
             data-testid="connect-btn"
           >
-            {connectionState === 'connecting' ? 'Connecting...' : 'Connect Voice Session'}
+            {connectionState === 'connecting'
+              ? 'Connecting...'
+              : connectionState === 'error'
+                ? 'Reconnect Voice Session'
+                : 'Connect Voice Session'}
           </button>
         ) : (
           <button
@@ -863,13 +955,28 @@ export const StreamingVoiceSession: React.FC<StreamingVoiceSessionProps> = ({
               disabled={
                 turnState !== 'speaking' &&
                 turnState !== 'generating' &&
-                turnState !== 'processing_speech'
+                turnState !== 'processing_speech' &&
+                turnState !== 'evaluating_response'
               }
               data-testid="interrupt-tutor-btn"
             >
               🛑 Interrupt Tutor
             </button>
           </>
+        )}
+
+        {onSwitchToText && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-switch-text"
+            onClick={() => {
+              disconnect();
+              onSwitchToText();
+            }}
+            data-testid="switch-to-text-btn"
+          >
+            {isTeluguUi ? '💬 టైప్ చేసి సమాధానం ఇవ్వండి' : '💬 Type Instead'}
+          </button>
         )}
       </div>
 

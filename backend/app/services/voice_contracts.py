@@ -357,6 +357,7 @@ class ClientAuthEvent(BaseModel):
     token: str
     session_id: Optional[str] = None
     include_config: Optional[bool] = False
+    include_voice_state: Optional[bool] = False
 
 
 class ClientGetConfigEvent(BaseModel):
@@ -488,8 +489,53 @@ class TutorResponseReadyEvent(BaseModel):
     quiz_question: Optional[Dict[str, Any]] = None
     evaluation_result: Optional[Dict[str, Any]] = None
     ui_commands: Optional[List[Dict[str, Any]]] = None
+    spoken_language: Optional[str] = None
+    language_mode: Optional[str] = None
+    awaits_response: bool = False
     is_streamed: bool = False
     stream_status: Literal["batch", "completed", "partial_cancelled"] = "batch"
+    timestamp: float = Field(default_factory=time.time)
+
+
+class VoiceStateEvent(BaseModel):
+    """Server notification announcing deterministic voice conversation state transitions."""
+    event_type: Literal["voice_state"] = "voice_state"
+    state: Literal[
+        "idle",
+        "listening",
+        "processing",
+        "thinking",
+        "speaking",
+        "interrupted",
+        "waiting_for_response",
+        "evaluating_response",
+        "recovering",
+    ]
+    previous_state: Optional[str] = None
+    session_id: str
+    turn_id: Optional[str] = None
+    turn_gen_id: Optional[int] = None
+    awaits_response: bool = False
+    language: Optional[str] = None
+    reason: Optional[str] = None
+    next_action: Optional[str] = None
+    timestamp: float = Field(default_factory=time.time)
+
+
+class VoiceTelemetryEvent(BaseModel):
+    """Privacy-safe latency and LLM usage summary emitted after a voice turn settles."""
+    event_type: Literal["voice_telemetry"] = "voice_telemetry"
+    session_id: str
+    turn_id: str
+    turn_gen_id: Optional[int] = None
+    outcome: Literal["completed", "cancelled", "failed", "in_progress"] = "completed"
+    stt_latency_ms: Optional[float] = None
+    llm_ttft_ms: Optional[float] = None
+    llm_generation_ms: Optional[float] = None
+    tts_ttfb_ms: Optional[float] = None
+    end_to_end_ms: Optional[float] = None
+    llm_calls: int = 0
+    total_tokens: Optional[int] = None
     timestamp: float = Field(default_factory=time.time)
 
 
@@ -512,6 +558,8 @@ ServerControlEvent = Annotated[
         StreamWarningEvent,
         TutorTextDeltaEvent,
         TutorResponseReadyEvent,
+        VoiceStateEvent,
+        VoiceTelemetryEvent,
         SessionConfigEvent,
     ],
     Field(discriminator="event_type"),

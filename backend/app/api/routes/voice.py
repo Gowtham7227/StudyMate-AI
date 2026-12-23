@@ -13,9 +13,9 @@ import json
 import logging
 import threading
 import uuid
-from typing import Optional, Dict, Any, Callable, Tuple, List, Union, AsyncIterator
+from typing import Optional, Dict, Any, Callable, Tuple, List, Union, AsyncIterator, Awaitable
 
-from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, status
+from fastapi import APIRouter, WebSocket, WebSocketDisconnect, Depends, HTTPException, status
 from starlette.websockets import WebSocketState
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -44,7 +44,7 @@ from backend.app.api.rate_limiter import (
     tts_provider_quota,
 )
 from backend.app.api.routes.tutor import is_duplicate_answer_unique_violation
-from backend.app.api.security import get_db, decode_access_token
+from backend.app.api.security import get_db, decode_access_token, get_current_student
 from backend.app.config import format_client_error, make_correlation_id, normalize_origin, sanitize_error_for_log
 from backend.app.services.voice_contracts import (
     parse_client_event,
@@ -62,6 +62,8 @@ from backend.app.services.voice_contracts import (
     StreamWarningEvent,
     TutorTextDeltaEvent,
     TutorResponseReadyEvent,
+    VoiceStateEvent,
+    VoiceTelemetryEvent,
     SessionConfigEvent,
     STTError,
     STTCompleted,
@@ -105,7 +107,17 @@ from backend.app.agents.state import AgentState, WorkflowType
 from backend.app.services.learner_memory_service import LearnerMemoryService
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.llm_service import supports_llm_streaming
-from backend.app.services.speech_cleaner import clean_text_for_speech
+from backend.app.services.speech_cleaner import (
+    clean_text_for_speech,
+    detect_spoken_language_mode,
+    resolve_tts_language_for_speech,
+)
+from backend.app.services.voice_conversation_state import (
+    VoiceConversationStateMachine,
+    VoiceState,
+    determine_turn_awaits_response,
+    live_voice_state_registry,
+)
 from backend.app.services.streaming_sentence_accumulator import (
     TeachingSentenceReadyEvent,
     TeachingStreamDeltaEvent,
@@ -334,6 +346,7 @@ async def _stt_worker(
     sample_rate: int,
     get_active_turn_fn: Callable[[], Optional[str]],
     on_stt_completed_fn: Optional[Callable[[str], None]] = None,
+    on_stt_empty_fn: Optional[Callable[[], None]] = None,
     telemetry: Optional[StreamingTurnTelemetry] = None,
 ) -> None:
     """
@@ -374,8 +387,12 @@ async def _stt_worker(
                 if telemetry is not None:
                     telemetry.mark_stt_final()
                 final_text = (getattr(event, "final_text", "") or "").strip()
-                if on_stt_completed_fn and final_text:
-                    on_stt_completed_fn(final_text)
+                if final_text:
+                    if on_stt_completed_fn:
+                        on_stt_completed_fn(final_text)
+                else:
+                    if on_stt_empty_fn:
+                        on_stt_empty_fn()
 
     except UnsupportedVoiceCapabilityException as exc:
         if telemetry is not None:
@@ -1444,6 +1461,10 @@ async def _execute_cognitive_turn(
     session_lease: Optional[SessionLease] = None,
     correlation_id: Optional[str] = None,
     trace_id: Optional[str] = None,
+    fsm: Optional[VoiceConversationStateMachine] = None,
+    emit_voice_state_fn: Optional[Callable[..., Awaitable[None]]] = None,
+    include_voice_state: bool = False,
+    turn_language: Optional[str] = None,
 ) -> None:
     with correlation_scope(
         correlation_id=correlation_id,
@@ -1468,6 +1489,10 @@ async def _execute_cognitive_turn(
             coordinator=coordinator,
             session_lease=session_lease,
             trace_ctx=trace_ctx,
+            fsm=fsm,
+            emit_voice_state_fn=emit_voice_state_fn,
+            include_voice_state=include_voice_state,
+            turn_language=turn_language,
         )
 
 
@@ -1489,6 +1514,10 @@ async def _execute_cognitive_turn_scoped(
     coordinator: Optional[VoiceSessionCoordinator],
     session_lease: Optional[SessionLease],
     trace_ctx: Any,
+    fsm: Optional[VoiceConversationStateMachine] = None,
+    emit_voice_state_fn: Optional[Callable[..., Awaitable[None]]] = None,
+    include_voice_state: bool = False,
+    turn_language: Optional[str] = None,
 ) -> None:
     """Internal scoped execution wrapper propagating isolated TraceContext through voice turns."""
     turn_telemetry = (
@@ -1691,6 +1720,24 @@ async def _execute_cognitive_turn_scoped(
                 return
 
         turn_telemetry.mark_llm_started(is_streamed=use_llm_streaming)
+        if fsm is not None:
+            tr_think = fsm.begin_thinking(
+                turn_id=turn_id,
+                turn_gen_id=turn_gen_id,
+                is_evaluating=bool(pending_quiz_dict),
+            )
+            live_voice_state_registry.update(fsm)
+            if emit_voice_state_fn is not None and tr_think.accepted:
+                await emit_voice_state_fn(
+                    tr_think.state.value,
+                    previous_state=tr_think.previous_state.value,
+                    turn_id=turn_id,
+                    turn_gen_id=turn_gen_id,
+                    awaits_response=fsm.awaits_student_response,
+                    reason="cognitive_started",
+                    next_action="answer_evaluation" if pending_quiz_dict else "response_generation",
+                )
+        tts_language_hint = resolve_tts_language_for_speech(user_message, preferred_language=student_lang) if (not turn_language or turn_language in ("indic-auto", "auto")) else turn_language
         if not use_llm_streaming:
             async with async_session_maker() as db_session:
                 graph = create_agent_graph(llm_service=llm_service, db_session=db_session)
@@ -1766,7 +1813,7 @@ async def _execute_cognitive_turn_scoped(
                         turn_id=turn_id,
                         turn_gen_id=turn_gen_id,
                         voice=None,
-                        language=student_lang,
+                        language=tts_language_hint,
                         sample_rate=16000,
                         get_active_turn_fn=get_active_turn_fn,
                         get_active_gen_fn=get_active_gen_fn,
@@ -1895,6 +1942,16 @@ async def _execute_cognitive_turn_scoped(
         speech_text = result_state.get("speech_text")
         if not speech_text:
             speech_text = clean_text_for_speech(final_reply)
+        spoken_language_mode = detect_spoken_language_mode(
+            final_reply or speech_text or user_message,
+            preferred_language=student_lang,
+        )
+        effective_tts_language = (
+            resolve_tts_language_for_speech(speech_text or final_reply, preferred_language=student_lang)
+            if (not turn_language or turn_language in ("indic-auto", "auto"))
+            else turn_language
+        )
+        awaits_response = determine_turn_awaits_response(result_state)
 
         structured_content = result_state.get("structured_content")
         quiz_question = result_state.get("quiz_question")
@@ -1955,6 +2012,33 @@ async def _execute_cognitive_turn_scoped(
             session_id,
             result_state.get("teaching_strategy"),
         )
+        # Record teaching strategy delivery in PersonalTeacherMemoryService when teaching occurred
+        executed_agents = {
+            h.get("agent")
+            for h in (result_state.get("agent_execution_history") or [])
+            if isinstance(h, dict)
+        }
+        if (
+            "teaching_agent" in executed_agents or active_agent == "TeacherAgent"
+        ) and result_state.get("teaching_strategy"):
+            try:
+                from backend.app.services.personal_memory_service import PersonalTeacherMemoryService
+
+                async with async_session_maker() as mem_session:
+                    async with mem_session.begin():
+                        await PersonalTeacherMemoryService.record_teaching_delivery(
+                            mem_session,
+                            student_id=student_id,
+                            strategy_name=str(result_state["teaching_strategy"]),
+                            topic_id=result_state.get("active_topic_id") or (topic.id if topic else None),
+                            topic_title=result_state.get("active_topic_name") or (topic.chapter_title if topic else None),
+                            goal_title=(result_state.get("learning_goal_state") or {}).get("title")
+                            or result_state.get("learning_goal"),
+                            understanding_check_pending=True,
+                            now=now_utc,
+                        )
+            except Exception:
+                pass
         # 4. Cognitive Commit Boundary: Atomic persistence shielded from cancellation
         commit_task = asyncio.create_task(
             commit_cognitive_turn_atomic(
@@ -2057,12 +2141,35 @@ async def _execute_cognitive_turn_scoped(
                 structured_content=structured_content,
                 quiz_question=quiz_question,
                 evaluation_result=eval_res,
+                spoken_language=effective_tts_language,
+                language_mode=spoken_language_mode,
+                awaits_response=awaits_response,
                 is_streamed=bool(use_llm_streaming),
                 stream_status="completed" if use_llm_streaming else "batch",
             )
             await websocket.send_text(ready_event.model_dump_json())
 
         # 6. Stream / await synthesized speech audio chunks
+        if (use_llm_streaming and tts_consumer_task is not None) or (
+            not use_llm_streaming
+            and tts_streaming_enabled
+            and get_active_turn_fn() == turn_id
+            and get_active_gen_fn() == turn_gen_id
+        ):
+            if fsm is not None:
+                tr_speak = fsm.begin_speaking(turn_id=turn_id, turn_gen_id=turn_gen_id)
+                live_voice_state_registry.update(fsm)
+                if emit_voice_state_fn is not None and tr_speak.accepted and tr_speak.previous_state != VoiceState.SPEAKING:
+                    await emit_voice_state_fn(
+                        tr_speak.state.value,
+                        previous_state=tr_speak.previous_state.value,
+                        turn_id=turn_id,
+                        turn_gen_id=turn_gen_id,
+                        awaits_response=awaits_response,
+                        language=spoken_language_mode,
+                        reason="tts_streaming",
+                    )
+
         if use_llm_streaming:
             if tts_consumer_task is not None:
                 try:
@@ -2086,7 +2193,7 @@ async def _execute_cognitive_turn_scoped(
                 turn_id=turn_id,
                 turn_gen_id=turn_gen_id,
                 voice=None,
-                language=student_lang,
+                language=effective_tts_language,
                 sample_rate=16000,
                 get_active_turn_fn=get_active_turn_fn,
                 get_active_gen_fn=get_active_gen_fn,
@@ -2095,10 +2202,50 @@ async def _execute_cognitive_turn_scoped(
 
         if sink is not None and sink.errors:
             turn_telemetry.mark_failed(sink.errors[0].error_code)
+            if fsm is not None:
+                fsm.enter_recovering(error_code=sink.errors[0].error_code)
+                live_voice_state_registry.update(fsm)
         elif get_active_turn_fn() != turn_id or get_active_gen_fn() != turn_gen_id:
             turn_telemetry.mark_cancelled("superseded")
         else:
             turn_telemetry.mark_completed()
+            if fsm is not None:
+                tr_done = fsm.finish_turn(
+                    turn_id=turn_id,
+                    turn_gen_id=turn_gen_id,
+                    awaits_student_response=awaits_response,
+                    language=spoken_language_mode,
+                )
+                live_voice_state_registry.update(fsm)
+                if emit_voice_state_fn is not None and tr_done.accepted:
+                    await emit_voice_state_fn(
+                        tr_done.state.value,
+                        previous_state=tr_done.previous_state.value,
+                        turn_id=turn_id,
+                        turn_gen_id=turn_gen_id,
+                        awaits_response=awaits_response,
+                        language=spoken_language_mode,
+                        reason="turn_completed",
+                        next_action="await_student_answer" if awaits_response else "ready",
+                    )
+            if include_voice_state and websocket.client_state == WebSocketState.CONNECTED:
+                metrics_ms = turn_telemetry.compute_metrics()
+                agg_usage = (recorded_usage_summary or {}).get("aggregate") or {}
+                await websocket.send_text(
+                    VoiceTelemetryEvent(
+                        session_id=session_id,
+                        turn_id=turn_id,
+                        turn_gen_id=turn_gen_id,
+                        outcome=turn_telemetry.outcome,
+                        stt_latency_ms=metrics_ms.get("stt_finalization_latency_ms"),
+                        llm_ttft_ms=metrics_ms.get("llm_ttft_ms"),
+                        llm_generation_ms=metrics_ms.get("llm_generation_duration_ms"),
+                        tts_ttfb_ms=metrics_ms.get("time_to_first_audio_chunk_ms"),
+                        end_to_end_ms=metrics_ms.get("total_voice_turn_duration_ms"),
+                        llm_calls=int(agg_usage.get("llm_call_count") or 0),
+                        total_tokens=agg_usage.get("total_tokens"),
+                    ).model_dump_json()
+                )
 
     except asyncio.CancelledError:
         logger.debug("Cognitive turn %s cancelled by barge-in or new turn.", turn_id)
@@ -2113,6 +2260,18 @@ async def _execute_cognitive_turn_scoped(
         if (commit_exc is not None and commit_exc is exc) or (eval_commit_exc is not None and eval_commit_exc is exc):
             raise
         logger.error("Cognitive turn %s encountered unexpected exception: %s", turn_id, exc, exc_info=True)
+        if fsm is not None:
+            tr_rec = fsm.enter_recovering(error_code=type(exc).__name__)
+            live_voice_state_registry.update(fsm)
+            if emit_voice_state_fn is not None and tr_rec.accepted:
+                with contextlib.suppress(Exception):
+                    await emit_voice_state_fn(
+                        tr_rec.state.value,
+                        previous_state=tr_rec.previous_state.value,
+                        turn_id=turn_id,
+                        turn_gen_id=turn_gen_id,
+                        reason=type(exc).__name__,
+                    )
         if websocket.client_state == WebSocketState.CONNECTED and get_active_turn_fn() == turn_id:
             await websocket.send_text(
                 StreamWarningEvent(
@@ -2172,6 +2331,56 @@ async def _execute_cognitive_turn_scoped(
                     "cancel_reason": summary_dict.get("cancel_reason"),
                 },
             )
+
+
+@router.get("/session/{session_id}/state")
+async def get_voice_session_state(
+    session_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Retrieve student-scoped conversational continuity and deterministic voice state
+    for resuming a session across reconnects or switching between voice and text.
+    """
+    from backend.app.db.models.student import Student as StudentModel
+
+    _ = StudentModel
+    sess_row = (
+        await db.execute(
+            select(ConversationSession).where(ConversationSession.id == session_id)
+        )
+    ).scalar_one_or_none()
+    if sess_row is not None and sess_row.student_id != current_student.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied for voice session owned by another student.",
+        )
+
+    live_state = live_voice_state_registry.get(current_student.id, session_id)
+    awaits_response = bool(sess_row and sess_row.active_question_id)
+    default_state = (
+        VoiceState.WAITING_FOR_RESPONSE.value
+        if awaits_response
+        else VoiceState.IDLE.value
+    )
+    preferred_lang = getattr(current_student, "preferred_language", "en-IN") or "en-IN"
+    return {
+        "session_id": session_id,
+        "student_id": current_student.id,
+        "state": (live_state or {}).get("state", default_state),
+        "awaits_student_response": bool(
+            (live_state or {}).get("awaits_student_response", awaits_response)
+        ),
+        "active_turn_id": (live_state or {}).get("active_turn_id"),
+        "active_turn_gen_id": (live_state or {}).get("active_turn_gen_id"),
+        "last_completed_turn_id": (live_state or {}).get("last_completed_turn_id"),
+        "active_topic_id": sess_row.remediation_topic_id if sess_row else None,
+        "active_topic": sess_row.active_topic if sess_row else None,
+        "active_question_id": sess_row.active_question_id if sess_row else None,
+        "preferred_language": (live_state or {}).get("preferred_language", preferred_lang),
+        "is_live_connected": live_state is not None,
+    }
 
 
 @router.websocket("/stream")
@@ -2352,14 +2561,38 @@ async def voice_stream_endpoint(
             with _connections_lock:
                 _active_voice_sessions[session_key] = websocket
 
-        await websocket.send_text(
-            AuthSuccessEvent(student_id=student_id, session_id=session_id).model_dump_json()
-        )
-
         include_config = (
             websocket.query_params.get("config") in ("1", "true", "True")
             or bool(getattr(client_event, "include_config", False) if "client_event" in locals() else False)
         )
+        include_voice_state = (
+            websocket.query_params.get("voice_state") in ("1", "true", "True")
+            or bool(getattr(client_event, "include_voice_state", False) if "client_event" in locals() else False)
+        )
+        initial_awaits = False
+        student_pref_lang = "en-IN"
+        if include_voice_state:
+            try:
+                sess_init = (
+                    await db.execute(
+                        select(ConversationSession).where(
+                            ConversationSession.id == session_id,
+                            ConversationSession.student_id == student_id,
+                        )
+                    )
+                ).scalar_one_or_none()
+                if sess_init and sess_init.active_question_id:
+                    initial_awaits = True
+                st_init = await db.get(Student, student_id)
+                if st_init and st_init.preferred_language:
+                    student_pref_lang = st_init.preferred_language
+            except Exception:
+                pass
+
+        await websocket.send_text(
+            AuthSuccessEvent(student_id=student_id, session_id=session_id).model_dump_json()
+        )
+
         if include_config:
             await websocket.send_text(
                 SessionConfigEvent(
@@ -2402,6 +2635,50 @@ async def voice_stream_endpoint(
     # Transient turn telemetry mapping for active session (Correction 2: not persisted in DB)
     session_turn_telemetry: Dict[str, Dict[str, Any]] = {}
     telemetry_store = StreamingTelemetryStore(max_entries=100)
+    active_turn_language: Optional[str] = None
+    fsm = VoiceConversationStateMachine(
+        student_id=student_id or "",
+        session_id=active_session_id,
+        initial_awaits_response=initial_awaits,
+        preferred_language=student_pref_lang,
+    )
+    live_voice_state_registry.update(fsm)
+
+    async def emit_voice_state(
+        state_val: str,
+        *,
+        previous_state: Optional[str] = None,
+        turn_id: Optional[str] = None,
+        turn_gen_id: Optional[int] = None,
+        awaits_response: Optional[bool] = None,
+        language: Optional[str] = None,
+        reason: Optional[str] = None,
+        next_action: Optional[str] = None,
+    ) -> None:
+        if not include_voice_state or websocket.client_state != WebSocketState.CONNECTED:
+            return
+        await websocket.send_text(
+            VoiceStateEvent(
+                state=state_val,
+                previous_state=previous_state,
+                session_id=active_session_id,
+                turn_id=turn_id,
+                turn_gen_id=turn_gen_id,
+                awaits_response=bool(fsm.awaits_student_response if awaits_response is None else awaits_response),
+                language=language or fsm.preferred_language,
+                reason=reason,
+                next_action=next_action,
+            ).model_dump_json()
+        )
+
+    if include_voice_state:
+        await emit_voice_state(
+            fsm.state.value,
+            awaits_response=fsm.awaits_student_response,
+            language=fsm.preferred_language,
+            reason="session_ready",
+            next_action="await_student_answer" if fsm.awaits_student_response else "ready",
+        )
 
     def get_active_turn() -> Optional[str]:
         return active_turn_id
@@ -2427,8 +2704,35 @@ async def voice_stream_endpoint(
         if not done_task.cancelled():
             done_task.exception()
 
+    def on_stt_empty() -> None:
+        nonlocal active_turn_id, turn_audio_closed
+        tr_empty = fsm.complete_empty_speech()
+        live_voice_state_registry.update(fsm)
+        active_turn_id = None
+        turn_audio_closed = False
+        if include_voice_state and websocket.client_state == WebSocketState.CONNECTED:
+            async def _notify_empty():
+                await emit_voice_state(
+                    tr_empty.state.value,
+                    previous_state=tr_empty.previous_state.value,
+                    reason="empty_speech",
+                    awaits_response=fsm.awaits_student_response,
+                )
+                await websocket.send_text(
+                    StreamWarningEvent(
+                        warning_code="EMPTY_SPEECH",
+                        message="I didn't catch that clearly. Please speak again or type your question.",
+                        session_id=active_session_id,
+                    ).model_dump_json()
+                )
+            t_empty = asyncio.create_task(_notify_empty())
+            t_empty.add_done_callback(_consume_task_exception)
+
     def on_stt_completed(final_text: str) -> None:
         nonlocal cognitive_task
+        if active_turn_id is None or not fsm.mark_stt_dispatched(active_turn_id, active_turn_gen_id):
+            logger.debug("Duplicate or stale STT completion suppressed for turn %s gen %s", active_turn_id, active_turn_gen_id)
+            return
         if cognitive_task and not cognitive_task.done():
             cognitive_task.cancel()
         turn_rec = None
@@ -2455,6 +2759,10 @@ async def voice_stream_endpoint(
                 session_lease=session_lease,
                 correlation_id=ws_corr_id,
                 trace_id=ws_trace_id,
+                fsm=fsm,
+                emit_voice_state_fn=emit_voice_state,
+                include_voice_state=include_voice_state,
+                turn_language=active_turn_language,
             )
         )
         cognitive_task.add_done_callback(_consume_task_exception)
@@ -2506,6 +2814,17 @@ async def voice_stream_endpoint(
                     )
 
                 elif isinstance(event, StartTurnEvent):
+                    if fsm.is_duplicate_turn(event.turn_id):
+                        await websocket.send_text(
+                            StreamWarningEvent(
+                                warning_code="DUPLICATE_TURN",
+                                message="Ignored duplicate turn request.",
+                                session_id=event.session_id or active_session_id,
+                                turn_id=event.turn_id,
+                            ).model_dump_json()
+                        )
+                        continue
+
                     # Enforce turn-level student quota & provider quota (zero DB writes on audio frames)
                     turn_quota = await voice_turn_student_limiter.consume_for_student(
                         db, student_id, raise_on_limit=False
@@ -2582,8 +2901,17 @@ async def voice_stream_endpoint(
                         current_turn_gen_id += 1
                     active_turn_gen_id = current_turn_gen_id
                     active_turn_id = event.turn_id
+                    active_turn_language = event.language_code
                     if event.session_id:
                         active_session_id = event.session_id
+                    fsm.session_id = active_session_id
+                    tr_start = fsm.start_turn(
+                        turn_id=event.turn_id,
+                        turn_gen_id=active_turn_gen_id,
+                        text_only=bool(event.text),
+                        language=event.language_code,
+                    )
+                    live_voice_state_registry.update(fsm)
                     turn_audio_closed = False
                     last_inbound_seq = -1
                     audio_queue = asyncio.Queue(maxsize=AUDIO_QUEUE_MAXSIZE)
@@ -2592,6 +2920,16 @@ async def voice_stream_endpoint(
                         turn_id=event.turn_id,
                         turn_gen_id=active_turn_gen_id,
                     )
+                    if tr_start.accepted:
+                        await emit_voice_state(
+                            tr_start.state.value,
+                            previous_state=tr_start.previous_state.value,
+                            turn_id=event.turn_id,
+                            turn_gen_id=active_turn_gen_id,
+                            awaits_response=fsm.awaits_student_response,
+                            language=fsm.preferred_language,
+                            reason="start_turn",
+                        )
 
                     if event.text:
                         # Client requested speech synthesis for this turn
@@ -2654,6 +2992,7 @@ async def voice_stream_endpoint(
                                     sample_rate=event.sample_rate,
                                     get_active_turn_fn=get_active_turn,
                                     on_stt_completed_fn=on_stt_completed,
+                                    on_stt_empty_fn=on_stt_empty,
                                     telemetry=current_turn_rec,
                                 )
                             )
@@ -2765,8 +3104,18 @@ async def voice_stream_endpoint(
                         )
 
                 elif isinstance(event, EndTurnEvent):
-                    if event.turn_id == active_turn_id:
+                    tr_end = fsm.end_listening(event.turn_id)
+                    if event.turn_id == active_turn_id and tr_end.accepted:
+                        live_voice_state_registry.update(fsm)
                         turn_audio_closed = True
+                        await emit_voice_state(
+                            tr_end.state.value,
+                            previous_state=tr_end.previous_state.value,
+                            turn_id=event.turn_id,
+                            turn_gen_id=active_turn_gen_id,
+                            awaits_response=fsm.awaits_student_response,
+                            reason="end_turn",
+                        )
                         # Feed None sentinel into queue to indicate end of audio input
                         try:
                             audio_queue.put_nowait(None)
@@ -2814,6 +3163,11 @@ async def voice_stream_endpoint(
                         active_turn_id = None
                         active_turn_gen_id = None
                         turn_audio_closed = False
+                        tr_int = fsm.interrupt(
+                            turn_id=cancelled_turn,
+                            reason=event.reason or "client_barge_in",
+                        )
+                        live_voice_state_registry.update(fsm)
                         if stt_task and not stt_task.done():
                             stt_task.cancel()
                         if cognitive_task and not cognitive_task.done():
@@ -2840,6 +3194,14 @@ async def voice_stream_endpoint(
                                 turn_id=cancelled_turn,
                                 turn_gen_id=cancelled_gen,
                             ).model_dump_json()
+                        )
+                        await emit_voice_state(
+                            tr_int.state.value,
+                            previous_state=tr_int.previous_state.value,
+                            turn_id=cancelled_turn,
+                            turn_gen_id=cancelled_gen,
+                            awaits_response=fsm.awaits_student_response,
+                            reason=event.reason or "client_barge_in",
                         )
 
             # Handle binary PCM audio chunks
@@ -2963,6 +3325,8 @@ async def voice_stream_endpoint(
                 except asyncio.QueueEmpty:
                     break
         finally:
+            if student_id:
+                live_voice_state_registry.remove(student_id, active_session_id or session_id or "")
             with _connections_lock:
                 if student_id and session_id:
                     session_key = (student_id, session_id)

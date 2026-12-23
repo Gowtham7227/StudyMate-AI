@@ -816,15 +816,29 @@ export const VoicePipelineApp: React.FC = () => {
             <StreamingVoiceSession
               token={authToken}
               initialSessionId={sessionId || undefined}
-              onTurnComplete={(resp) => {
-                setConversationLog((prev) => [
-                  ...prev.slice(-8),
-                  {
-                    id: `live_${Date.now()}`,
+              isTeluguUi={isTeluguUi}
+              languageCode={student.preferredLanguage || 'indic-auto'}
+              onSwitchToText={() => setLiveVoiceMode(false)}
+              onTurnComplete={(resp, meta) => {
+                if (meta?.sessionId && !sessionId) {
+                  setSessionId(meta.sessionId);
+                }
+                setConversationLog((prev) => {
+                  const additions: CompanionConversationMessage[] = [];
+                  if (meta?.finalTranscript && meta.finalTranscript.trim()) {
+                    additions.push({
+                      id: `live_u_${Date.now()}`,
+                      role: 'student',
+                      text: meta.finalTranscript.trim(),
+                    });
+                  }
+                  additions.push({
+                    id: `live_${Date.now() + 1}`,
                     role: 'tutor',
                     text: resp.responseText,
-                  },
-                ]);
+                  });
+                  return [...prev, ...additions].slice(-9);
+                });
               }}
             />
           ) : (
