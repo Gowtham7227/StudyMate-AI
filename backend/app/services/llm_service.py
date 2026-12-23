@@ -17,8 +17,22 @@ from backend.app.config import (
 from backend.app.services.observability import (
     LocalProviderHealthRegistry,
     ProviderHealthRegistry,
+    redact_sensitive_text,
     sanitize_code,
 )
+
+def classify_llm_error(exc: Exception) -> str:
+    """Classify provider exceptions cleanly without exposing credentials."""
+    msg = f"{type(exc).__name__}: {exc}".lower()
+    if any(k in msg for k in ("api_key_invalid", "invalid api key", "permission_denied", "401", "403", "unauthorized")):
+        return "auth_error"
+    if any(k in msg for k in ("429", "quota", "rate limit", "resource_exhausted")):
+        return "rate_limited"
+    if isinstance(exc, asyncio.TimeoutError) or "timeout" in msg or "timed out" in msg:
+        return "timeout"
+    if isinstance(exc, ValueError) or "validation" in msg:
+        return "validation_error"
+    return "transient_provider_error"
 
 logger = logging.getLogger("uvicorn.error")
 
@@ -619,15 +633,18 @@ class GeminiAdapter(LLMService):
     ) -> LLMResponse:
         """
         Generate response with automatic fallback through candidate models on failure.
+        Fails fast on credential/auth errors and sanitizes error text.
         """
         last_error: Optional[Exception] = None
+        last_error_cat = "unavailable"
+        attempted = 0
 
         for model_name in self._resolve_candidate_order(preferred_model):
             if self._is_model_suppressed(model_name):
                 continue
 
+            attempted += 1
             try:
-                # Execute in thread pool with strict timeout
                 return await asyncio.wait_for(
                     asyncio.to_thread(
                         self._sync_generate,
@@ -643,12 +660,19 @@ class GeminiAdapter(LLMService):
                 )
             except Exception as e:
                 last_error = e
-                # Mark this candidate unhealthy (eligible for retry after UNHEALTHY_RETRY_TTL_SECONDS)
+                last_error_cat = classify_llm_error(e)
                 self.mark_model_status(model_name, False)
+                if last_error_cat == "auth_error":
+                    break
                 continue
 
+        if attempted == 0:
+            raise LLMException(
+                "All candidate Gemini models are currently suppressed due to open circuit breakers."
+            )
+        safe_err = redact_sensitive_text(f"{last_error_cat}: {last_error}") if last_error else last_error_cat
         raise LLMException(
-            f"All candidate Gemini models failed. Last error: {last_error}"
+            f"All candidate Gemini models failed. Last error ({safe_err})"
         ) from last_error
 
     async def stream_generate(
@@ -776,9 +800,10 @@ class GeminiAdapter(LLMService):
                     except Exception:
                         pass
 
+        safe_stream_err = redact_sensitive_text(str(last_error)) if last_error else None
         msg = (
-            f"All candidate Gemini models failed during streaming. Last error: {last_error}"
-            if last_error
+            f"All candidate Gemini models failed during streaming. Last error: {safe_stream_err}"
+            if safe_stream_err
             else "All candidate Gemini models are currently suppressed or unavailable."
         )
         yield LLMStreamError(
@@ -786,7 +811,7 @@ class GeminiAdapter(LLMService):
             sequence_index=0,
             error_code=last_error_code,
             message=msg,
-            is_transient=True,
+            is_transient=classify_llm_error(last_error) != "auth_error" if last_error else True,
             partial_text_len=0,
         )
 

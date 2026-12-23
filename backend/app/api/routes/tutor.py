@@ -1029,9 +1029,11 @@ async def execute_tutor_turn(
             session.active_topic = topic.chapter_title
             session.active_subject = topic.subject.name if topic.subject else session.active_subject
 
-    # Check for agent execution failure: return clear failure response rather than fake success
+    # Check for agent execution failure: preserve verified upstream work if degraded_recovered,
+    # otherwise fail cleanly with HTTP 502 rather than returning fake success.
     agent_error = result_state.get("error")
-    if agent_error:
+    completion_status = result_state.get("completion_status")
+    if agent_error and completion_status != "degraded_recovered":
         import logging
         logging.getLogger("uvicorn.error").error(
             "Tutor turn failed during agent execution [corr=%s]: %s",
@@ -1047,13 +1049,14 @@ async def execute_tutor_turn(
         telemetry_sink.record_event(
             "tutor_turn",
             component="tutor",
-            outcome="ok",
+            outcome="degraded_recovered" if completion_status == "degraded_recovered" else "ok",
             correlation_id=req_corr_id,
             trace_id=req_trace_id,
             attributes={
                 "workflow": result_state.get("workflow", "DIRECT_TEACHING"),
                 "hop_count": int(result_state.get("hop_count", 0) or 0),
                 "synthesize_speech": bool(req.synthesize_speech),
+                "completion_status": completion_status or "completed",
             },
         )
 

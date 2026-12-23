@@ -450,6 +450,16 @@ def create_app() -> FastAPI:
                         getattr(getattr(request.app.state, "audio_storage", None), "is_distributed", False)
                     ),
                 },
+                "learning_runtime": {
+                    "scheduler_enabled": bool(
+                        getattr(
+                            getattr(request.app.state, "learning_runtime_scheduler_config", None),
+                            "enabled",
+                            False,
+                        )
+                    ),
+                    "shutting_down": bool(getattr(request.app.state, "shutting_down", False)),
+                },
                 "open_circuit_count": len(open_circuits),
             },
         }
@@ -469,8 +479,13 @@ def create_app() -> FastAPI:
         """
         health_reg = getattr(request.app.state, "provider_health", None)
         tel_sink = getattr(request.app.state, "telemetry_sink", None)
+        rt_cfg = getattr(request.app.state, "learning_runtime_scheduler_config", None)
         return {
             "correlation_id": get_current_correlation_id(),
+            "runtime": {
+                "learning_scheduler_enabled": bool(getattr(rt_cfg, "enabled", False)),
+                "shutting_down": bool(getattr(request.app.state, "shutting_down", False)),
+            },
             "provider_health": {
                 "is_distributed": bool(getattr(health_reg, "is_distributed", False)),
                 "providers": health_reg.snapshot_all_sync() if health_reg is not None else {},
@@ -478,6 +493,35 @@ def create_app() -> FastAPI:
             "telemetry": tel_sink.get_summary() if tel_sink is not None else {},
             "recent_events": tel_sink.get_recent_events(limit=25) if tel_sink is not None else [],
         }
+
+    @app.exception_handler(Exception)
+    async def unhandled_exception_handler(request: Request, exc: Exception):
+        """
+        Fail-closed global exception handler guaranteeing sanitized error responses
+        with correlation tracking and zero secret/stack-trace leakage.
+        """
+        corr_id = getattr(getattr(request, "state", None), "correlation_id", None) or get_current_correlation_id()
+        safe_msg = sanitize_error_for_log(exc)
+        logger.error("Unhandled API exception [corr=%s]: %s", corr_id, safe_msg)
+        tel_sink = getattr(getattr(request.app, "state", None), "telemetry_sink", None)
+        if tel_sink is not None:
+            try:
+                tel_sink.record_event(
+                    "unhandled_exception",
+                    component="http",
+                    outcome="server_error",
+                    correlation_id=corr_id,
+                    attributes={"exception_type": type(exc).__name__},
+                )
+            except Exception:
+                pass
+        return JSONResponse(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            content={
+                "detail": "An unexpected internal error occurred. Please retry.",
+                "correlation_id": corr_id,
+            },
+        )
 
     return app
 

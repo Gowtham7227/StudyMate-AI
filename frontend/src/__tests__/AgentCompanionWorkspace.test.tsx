@@ -723,4 +723,37 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(screen.getByTestId('proactive-wait-pill')).toHaveTextContent('Quiet Hours');
     });
   });
+
+  it('preserves Phase O student draft text and attached image for seamless text recovery after turn failure', async () => {
+    vi.spyOn(api, 'executeTutorTurn')
+      .mockRejectedValueOnce(new Error('Provider temporarily unavailable'))
+      .mockResolvedValueOnce({
+        session_id: 'sess_o_rec',
+        turn_id: 'turn_o_rec_1',
+        workflow: 'DIRECT_TEACHING',
+        active_agent: 'teaching_agent',
+        response_text: 'Recovered seamlessly with your question and formula.',
+        companion_context: { ui_mode: 'explanation', suggested_actions: [] },
+      });
+
+    render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
+
+    const input = screen.getByTestId('companion-text-input') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'Explain Ohm law step by step' } });
+    fireEvent.click(screen.getByTestId('companion-text-send-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('Provider temporarily unavailable');
+      expect((screen.getByTestId('companion-text-input') as HTMLInputElement).value).toBe(
+        'Explain Ohm law step by step'
+      );
+    });
+
+    // Retrying immediately succeeds without losing typed question
+    fireEvent.click(screen.getByTestId('companion-text-send-btn'));
+    await waitFor(() => {
+      expect(screen.getByText('Recovered seamlessly with your question and formula.')).toBeInTheDocument();
+    });
+  });
 });

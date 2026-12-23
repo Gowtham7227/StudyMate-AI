@@ -144,8 +144,8 @@ async def stop_learning_runtime_scheduler(app: FastAPI) -> None:
     if task is not None and not task.done():
         task.cancel()
         try:
-            await task
-        except asyncio.CancelledError:
+            await asyncio.wait_for(task, timeout=5.0)
+        except (asyncio.CancelledError, asyncio.TimeoutError):
             pass
         except Exception:
             pass

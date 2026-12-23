@@ -166,6 +166,8 @@ class AgentState(TypedDict, total=False):
     is_terminal: bool
     error: Optional[str]
     error_state: Optional[Dict[str, Any]]
+    executed_agents: Optional[List[str]]
+    agent_durations_ms: Optional[Dict[str, float]]
 
     # -------------------------------------------------------------------------
     # 9. Output Artifacts & Response
@@ -185,6 +187,7 @@ def record_agent_trace(
     outcome: str = "success",
     handoff_reason: Optional[str] = None,
     error: Optional[str] = None,
+    duration_ms: Optional[float] = None,
 ) -> None:
     """Record a structured execution trace entry into the shared agent state."""
     from backend.app.services.observability import get_current_trace_context, redact_sensitive_text
@@ -208,8 +211,49 @@ def record_agent_trace(
         "workflow": state.get("workflow"),
         "loop_count": state.get("loop_count", 0),
         "error": redact_sensitive_text(error) if error else None,
+        "duration_ms": round(float(duration_ms), 2) if duration_ms is not None else None,
     }
     state["agent_execution_history"].append(trace_entry)
+
+
+def record_agent_duration(state: AgentState, node_name: str, duration_ms: float) -> None:
+    """Track cumulative execution duration per agent node in `state['agent_durations_ms']`."""
+    durations = state.get("agent_durations_ms")
+    if not isinstance(durations, dict):
+        durations = {}
+    prev = float(durations.get(node_name) or 0.0)
+    durations[node_name] = round(prev + max(0.0, float(duration_ms)), 2)
+    state["agent_durations_ms"] = durations
+
+
+def validate_agent_transition(node_name: str, state: AgentState) -> Tuple[bool, Optional[str]]:
+    """
+    Validate runtime transition invariants before executing a graph node:
+      1. Prevent duplicate execution of the same agent within a single turn.
+      2. Block non-terminal transitions once `is_terminal` is set or hop/loop caps are reached.
+      3. Enforce evaluation entry preconditions (quiz question or student answer required).
+    """
+    executed = state.get("executed_agents") or []
+    if node_name in executed:
+        return False, f"duplicate_execution:{node_name}"
+
+    if state.get("is_terminal"):
+        return False, f"already_terminal:{node_name}"
+
+    if int(state.get("hop_count", 0) or 0) >= MAX_GRAPH_HOPS:
+        return False, f"hop_limit_reached:{node_name}"
+
+    if int(state.get("loop_count", 0) or 0) >= int(state.get("maximum_loop_count", DEFAULT_MAX_LOOPS) or DEFAULT_MAX_LOOPS):
+        if node_name != "orchestrator":
+            return False, f"loop_limit_reached:{node_name}"
+
+    if node_name == "evaluation":
+        has_q = isinstance(state.get("quiz_question"), dict) and bool(state.get("quiz_question"))
+        has_ans = bool(str(state.get("student_answer") or state.get("user_message") or "").strip())
+        if not (has_q or has_ans):
+            return False, "invalid_evaluation_without_question_or_answer"
+
+    return True, None
 
 
 def record_agent_handoff(

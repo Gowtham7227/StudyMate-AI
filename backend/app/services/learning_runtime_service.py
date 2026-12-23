@@ -11,6 +11,7 @@ Provides:
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 import uuid
@@ -1014,6 +1015,39 @@ class LearningRuntimeService:
         }
 
     @classmethod
+    async def cancel_task(
+        cls,
+        session: AsyncSession,
+        *,
+        student_id: str,
+        task_id: str,
+        reason: str = "cancelled",
+        now: Optional[datetime] = None,
+    ) -> Optional[LearningTask]:
+        """Cancel/close an open or claimed task safely for `student_id` without touching completed work."""
+        ref_now = _ensure_utc(now) or datetime.now(timezone.utc)
+        task = (
+            await session.execute(
+                select(LearningTask).where(
+                    LearningTask.id == task_id,
+                    LearningTask.student_id == student_id,
+                )
+            )
+        ).scalar_one_or_none()
+        if task is None:
+            return None
+        if task.status != "completed":
+            task.status = "dismissed"
+            task.dismissed_at = ref_now
+            task.last_error = redact_sensitive_text(reason)[:290] if reason else None
+            task.claimed_by = None
+            task.claim_token = None
+            task.claimed_at = None
+            task.updated_at = ref_now
+            await session.flush()
+        return task
+
+    @classmethod
     async def expire_stale_tasks(
         cls,
         session: AsyncSession,
@@ -1198,6 +1232,7 @@ class LearningRuntimeWorker:
         claim_timeout_seconds: int = DEFAULT_CLAIM_TIMEOUT_SECONDS,
         task_executor: Optional[Callable[[AsyncSession, LearningTask], Any]] = None,
         telemetry_sink: Optional[Any] = None,
+        stop_event: Optional[asyncio.Event] = None,
         now: Optional[datetime] = None,
     ) -> Dict[str, Any]:
         """
@@ -1205,6 +1240,7 @@ class LearningRuntimeWorker:
         1. Expire overdue tasks
         2. Recover stale interrupted claims from prior crashes/restarts
         3. Atomically claim & process up to `max_tasks` due tasks sequentially
+        4. On cancellation / shutdown, release active claim back to `scheduled`
         """
         ref_now = _ensure_utc(now) or datetime.now(timezone.utc)
         t0 = time.perf_counter()
@@ -1217,6 +1253,7 @@ class LearningRuntimeWorker:
             "retried": 0,
             "failed": 0,
             "skipped_quiet_hours": 0,
+            "cancelled_released": 0,
             "agent_calls": 0,
         }
 
@@ -1230,6 +1267,8 @@ class LearningRuntimeWorker:
             await prep_session.commit()
 
         for _ in range(max(1, min(50, int(max_tasks)))):
+            if stop_event is not None and stop_event.is_set():
+                break
             async with session_maker() as work_session:
                 claimed = await LearningRuntimeService.claim_next_due_task(
                     work_session, owner_id=owner_id, now=ref_now
@@ -1305,6 +1344,20 @@ class LearningRuntimeWorker:
                     claimed.updated_at = ref_now
                     await work_session.commit()
 
+                except asyncio.CancelledError:
+                    # Graceful shutdown / cancellation: release lease back to `scheduled` immediately
+                    claimed.status = "scheduled"
+                    claimed.scheduled_for = ref_now
+                    claimed.claimed_by = None
+                    claimed.claim_token = None
+                    claimed.claimed_at = None
+                    claimed.updated_at = ref_now
+                    metrics["cancelled_released"] += 1
+                    try:
+                        await asyncio.shield(work_session.commit())
+                    except Exception:
+                        pass
+                    raise
                 except Exception as exc:
                     sanitized = redact_sensitive_text(str(exc))[:290]
                     claimed.attempt_count = int(claimed.attempt_count or 0) + 1
