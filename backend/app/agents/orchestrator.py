@@ -531,8 +531,11 @@ class MasterOrchestrator:
                 )
                 return state
 
-            # Autonomous exam preparation planning
-            wf = WorkflowType.STUDY_PLANNING.value
+            # Autonomous exam preparation planning (preserve mentor handoff when requested)
+            if any(w in msg_lower for w in ["mentor", "guidance", "advice", "tips", "motivation", "habits", "సలహా", "సూచన", "గైడెన్స్"]):
+                wf = WorkflowType.STUDY_PLANNING_WITH_MENTOR.value
+            else:
+                wf = WorkflowType.STUDY_PLANNING.value
             state["workflow"] = wf
             state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
             state["learning_goal"] = parsed_ex.get("goal_title")
