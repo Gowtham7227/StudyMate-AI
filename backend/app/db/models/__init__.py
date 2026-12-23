@@ -14,6 +14,8 @@ from backend.app.db.models.personal_memory import StudentLearningMemory
 from backend.app.db.models.curriculum_registry import (
     CurriculumDocument,
     CurriculumEntry,
+    CurriculumIngestionRecord,
+    CurriculumVersionDiff,
     StudentCurriculumProfile,
 )
 
@@ -47,5 +49,7 @@ __all__ = [
     "StudentLearningMemory",
     "CurriculumDocument",
     "CurriculumEntry",
+    "CurriculumIngestionRecord",
+    "CurriculumVersionDiff",
     "StudentCurriculumProfile",
 ]

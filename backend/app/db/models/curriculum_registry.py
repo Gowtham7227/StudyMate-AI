@@ -42,6 +42,25 @@ VALID_LIFECYCLE_STATUSES = (
     "awaiting_verification",
 )
 
+VALID_INGESTION_STATUSES = (
+    "discovered",
+    "downloaded",
+    "extracted",
+    "parsed",
+    "awaiting_verification",
+    "verified_official",
+    "rejected",
+    "superseded",
+)
+
+VALID_DOCUMENT_FORMATS = (
+    "pdf",
+    "text",
+    "html",
+    "scanned_pdf",
+    "unknown",
+)
+
 
 class CurriculumDocument(Base):
     __tablename__ = "curriculum_documents"
@@ -171,4 +190,123 @@ class StudentCurriculumProfile(Base):
     __table_args__ = (
         UniqueConstraint("student_id", name="uq_scp_student_id"),
         Index("idx_scp_board_class", "board_code", "class_or_year"),
+    )
+
+
+class CurriculumIngestionRecord(Base):
+    """
+    Phase Q — Auditable Official Document Discovery, Checksum, Parsing & Verification Ledger.
+    Separated cleanly from student profile tables so internal diagnostics and validation reports
+    are never exposed directly to students.
+    """
+
+    __tablename__ = "curriculum_ingestion_records"
+
+    id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, default=lambda: f"ing_{uuid.uuid4().hex[:12]}"
+    )
+    document_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("curriculum_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    board_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    academic_year: Mapped[str] = mapped_column(String(20), nullable=False)
+    grade_num: Mapped[int] = mapped_column(Integer, nullable=False)
+    stream_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    subject_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    medium: Mapped[str] = mapped_column(String(20), default="en-IN", nullable=False)
+    official_url: Mapped[str] = mapped_column(String(300), nullable=False)
+    document_title: Mapped[str] = mapped_column(String(220), nullable=False)
+    document_format: Mapped[str] = mapped_column(
+        String(20),
+        CheckConstraint(
+            "document_format IN ('pdf', 'text', 'html', 'scanned_pdf', 'unknown')",
+            name="chk_cir_doc_format",
+        ),
+        default="pdf",
+        nullable=False,
+    )
+    checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ingestion_status: Mapped[str] = mapped_column(
+        String(30),
+        CheckConstraint(
+            "ingestion_status IN ('discovered', 'downloaded', 'extracted', 'parsed', "
+            "'awaiting_verification', 'verified_official', 'rejected', 'superseded')",
+            name="chk_cir_ingestion_status",
+        ),
+        default="discovered",
+        nullable=False,
+    )
+    superseded_document_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    is_official_domain: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("is_official_domain IN (0, 1)", name="chk_cir_official_domain"),
+        default=0,
+        nullable=False,
+    )
+    page_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    extracted_entry_count: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    extraction_confidence_pct: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    ocr_used: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("ocr_used IN (0, 1)", name="chk_cir_ocr_used"),
+        default=0,
+        nullable=False,
+    )
+    ocr_uncertain: Mapped[int] = mapped_column(
+        Integer,
+        CheckConstraint("ocr_uncertain IN (0, 1)", name="chk_cir_ocr_uncertain"),
+        default=0,
+        nullable=False,
+    )
+    validation_report_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    error_summary: Mapped[str | None] = mapped_column(String(400), nullable=True)
+    retrieved_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime, nullable=True)
+    verified_by: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        UTCDateTime,
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+
+    __table_args__ = (
+        Index("idx_cir_doc", "document_id"),
+        Index("idx_cir_board_status", "board_code", "academic_year", "ingestion_status"),
+        Index("idx_cir_checksum", "checksum_sha256"),
+    )
+
+
+class CurriculumVersionDiff(Base):
+    """
+    Phase Q — Immutable Structural Diff Snapshot Between Two Curriculum Versions.
+    """
+
+    __tablename__ = "curriculum_version_diffs"
+
+    id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, default=lambda: f"cdiff_{uuid.uuid4().hex[:12]}"
+    )
+    board_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    from_academic_year: Mapped[str] = mapped_column(String(20), nullable=False)
+    to_academic_year: Mapped[str] = mapped_column(String(20), nullable=False)
+    grade_num: Mapped[int] = mapped_column(Integer, nullable=False)
+    stream_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    subject_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    from_document_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("curriculum_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    to_document_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("curriculum_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    diff_summary_json: Mapped[str] = mapped_column(Text, default="{}", nullable=False)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    __table_args__ = (
+        Index("idx_cdiff_board_years", "board_code", "from_academic_year", "to_academic_year"),
     )

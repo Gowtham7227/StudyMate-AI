@@ -1238,6 +1238,91 @@ export interface UpdateCurriculumProfileResponse {
   proposed_profile?: Record<string, any>;
 }
 
+export interface CurriculumBoardCoverage {
+  board_code: string;
+  board_name: string;
+  verified_documents: number;
+  pending_documents: number;
+  superseded_documents: number;
+  verified_entries: number;
+  pending_entries: number;
+  coverage_complete: boolean;
+}
+
+export interface CurriculumCoverageResponse {
+  student_id: string;
+  boards: CurriculumBoardCoverage[];
+  total_documents: number;
+}
+
+export interface VerifiedChapterItem {
+  id: string;
+  board_code: string;
+  academic_year: string;
+  grade_num: number;
+  pathway: string;
+  stream_code?: string | null;
+  subject_name: string;
+  medium: string;
+  unit_name?: string | null;
+  chapter_number: number;
+  chapter_title: string;
+  chapter_title_telugu?: string | null;
+  topic_title: string;
+  verification_status: string;
+  source_page?: number | null;
+  learning_outcomes: string[];
+}
+
+export interface VerifiedChaptersResponse {
+  student_id: string;
+  include_pending: boolean;
+  total_chapters: number;
+  chapters: VerifiedChapterItem[];
+}
+
+export async function getCurriculumCoverage(
+  boardCode?: string,
+  auth?: StudentAuthContext
+): Promise<CurriculumCoverageResponse> {
+  const query = boardCode ? `?board_code=${encodeURIComponent(boardCode)}` : '';
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/coverage${query}`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, response.statusText);
+  }
+  return response.json();
+}
+
+export async function getVerifiedChapters(
+  params: {
+    board_code?: string;
+    class_or_year?: number;
+    subject_name?: string;
+    include_pending?: boolean;
+  } = {},
+  auth?: StudentAuthContext
+): Promise<VerifiedChaptersResponse> {
+  const sp = new URLSearchParams();
+  if (params.board_code) sp.set('board_code', params.board_code);
+  if (params.class_or_year !== undefined) sp.set('class_or_year', String(params.class_or_year));
+  if (params.subject_name) sp.set('subject_name', params.subject_name);
+  if (params.include_pending !== undefined) sp.set('include_pending', String(params.include_pending));
+  const qs = sp.toString();
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/verified-chapters${qs ? `?${qs}` : ''}`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    throw new ApiError(response.status, response.statusText);
+  }
+  return response.json();
+}
+
 export async function getSupportedBoards(): Promise<BoardCatalogResponse> {
   const response = await fetch(`${BASE_URL}/curriculum/boards`, { method: 'GET' });
   if (!response.ok) {

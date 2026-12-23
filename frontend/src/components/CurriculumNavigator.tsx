@@ -1,9 +1,11 @@
 import React, { useState, useEffect } from 'react';
 import {
   BoardCatalogResponse,
+  CurriculumBoardCoverage,
   CurriculumBoardInfo,
   CurriculumSubject,
   CurriculumTopic,
+  getCurriculumCoverage,
   getMyCurriculum,
   getMyCurriculumProfile,
   getSupportedBoards,
@@ -38,6 +40,7 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
   });
   const [boardsCatalog, setBoardsCatalog] = useState<BoardCatalogResponse | null>(null);
   const [studentProfile, setStudentProfile] = useState<StudentCurriculumProfileResponse | null>(null);
+  const [boardCoverage, setBoardCoverage] = useState<CurriculumBoardCoverage | null>(null);
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
   const [draftBoard, setDraftBoard] = useState<string>('ap_ssc');
   const [draftYear, setDraftYear] = useState<string>('2026-2027');
@@ -77,10 +80,11 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
     setLoading(true);
     setError(null);
     try {
-      const [res, catRes, profRes] = await Promise.all([
+      const [res, catRes, profRes, covRes] = await Promise.all([
         getMyCurriculum(auth),
         getSupportedBoards().catch(() => null),
         auth?.token ? getMyCurriculumProfile(auth).catch(() => null) : Promise.resolve(null),
+        auth?.token ? getCurriculumCoverage(undefined, auth).catch(() => null) : Promise.resolve(null),
       ]);
       setCurriculum(res.curriculum || []);
       setGradeInfo({
@@ -97,6 +101,12 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
         setDraftStream(profRes.stream_code || '');
         setDraftMedium(profRes.medium);
         setDraftSubjects(profRes.selected_subjects || []);
+      }
+      if (covRes?.boards?.length) {
+        const targetBoard = profRes?.board_code || covRes.boards[0].board_code;
+        setBoardCoverage(
+          covRes.boards.find((b) => b.board_code === targetBoard) || covRes.boards[0]
+        );
       }
     } catch (err: any) {
       setError(err?.detail || err?.message || 'Failed to load curriculum syllabus');
@@ -247,6 +257,24 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
               <span>
                 Enrolled Syllabus: <strong style={{ color: '#0f172a' }}>Class {gradeInfo.grade}</strong>{' '}
                 {gradeInfo.stream ? `(${gradeInfo.stream})` : ''} • Verified Textbook Alignments
+              </span>
+            )}
+            {boardCoverage && (
+              <span
+                data-testid="curriculum-coverage-pill"
+                style={{
+                  display: 'inline-block',
+                  marginLeft: '0.5rem',
+                  padding: '0.1rem 0.5rem',
+                  borderRadius: '999px',
+                  fontSize: '0.75rem',
+                  fontWeight: 600,
+                  background: boardCoverage.coverage_complete ? '#ecfdf5' : '#fef3c7',
+                  color: boardCoverage.coverage_complete ? '#065f46' : '#92400e',
+                  border: boardCoverage.coverage_complete ? '1px solid #a7f3d0' : '1px solid #fde68a',
+                }}
+              >
+                {boardCoverage.verified_entries} verified • {boardCoverage.pending_entries} pending
               </span>
             )}
           </p>

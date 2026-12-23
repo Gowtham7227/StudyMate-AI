@@ -13,5 +13,8 @@ from backend.app.db.migrations.revisions.rev_0004_personal_teacher_memory import
 from backend.app.db.migrations.revisions.rev_0005_curriculum_intelligence import (
     REVISION as REV_0005,
 )
+from backend.app.db.migrations.revisions.rev_0006_curriculum_ingestion import (
+    REVISION as REV_0006,
+)
 
-ALL_REVISIONS = [REV_0001, REV_0002, REV_0003, REV_0004, REV_0005]
+ALL_REVISIONS = [REV_0001, REV_0002, REV_0003, REV_0004, REV_0005, REV_0006]

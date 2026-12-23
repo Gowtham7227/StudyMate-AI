@@ -398,7 +398,7 @@ async def test_migration_0005_schema_parity(tmp_path):
     db_file = tmp_path / "mig_0005.db"
     eng = create_async_engine(f"sqlite+aiosqlite:///{db_file}", connect_args={"check_same_thread": False})
     ran = await run_migrations(target_engine=eng)
-    assert ran[-1] == "0005_curriculum_intelligence"
+    assert "0005_curriculum_intelligence" in ran
     applied, pending = await check_migration_status(target_engine=eng)
     assert pending == []
     assert "0005_curriculum_intelligence" in applied

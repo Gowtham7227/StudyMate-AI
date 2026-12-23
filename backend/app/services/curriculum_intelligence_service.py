@@ -1320,7 +1320,11 @@ async def resolve_board_aware_curriculum_context(
     stmt = (
         select(CurriculumEntry, CurriculumDocument)
         .join(CurriculumDocument, CurriculumEntry.document_id == CurriculumDocument.id)
-        .where(CurriculumDocument.lifecycle_status != "superseded")
+        .where(
+            CurriculumDocument.lifecycle_status != "superseded",
+            CurriculumDocument.verification_status != "rejected",
+            CurriculumEntry.verification_status.in_(["verified_official", "pending_verification"]),
+        )
     )
     if eff_board:
         stmt = stmt.where(CurriculumEntry.board_code == eff_board)
@@ -1368,8 +1372,13 @@ async def resolve_board_aware_curriculum_context(
                     if overlap >= 0.5:
                         entry_score = max(entry_score, 0.72 + 0.1 * overlap)
 
-        if entry_score > best_score:
-            best_score = entry_score
+        effective_score = (
+            entry_score + (0.02 if entry.verification_status == "verified_official" else 0.0)
+            if entry_score >= 0.70
+            else entry_score
+        )
+        if effective_score > best_score:
+            best_score = effective_score
             matched_entry = entry
             doc_info = doc
 
@@ -1379,6 +1388,12 @@ async def resolve_board_aware_curriculum_context(
             outcomes = json.loads(matched_entry.learning_outcomes_json or "[]")
         except Exception:
             outcomes = []
+        try:
+            entry_meta = json.loads(matched_entry.metadata_json or "{}")
+            if not isinstance(entry_meta, dict):
+                entry_meta = {}
+        except Exception:
+            entry_meta = {}
         _, pw_l = derive_board_pathway(matched_entry.board_code, matched_entry.grade_num)
         return {
             "status": "resolved",
@@ -1396,6 +1411,7 @@ async def resolve_board_aware_curriculum_context(
             "chapter_title": matched_entry.chapter_title,
             "chapter_title_telugu": matched_entry.chapter_title_telugu,
             "topic_title": matched_entry.topic_title,
+            "source_page": entry_meta.get("source_page"),
             "learning_outcomes": outcomes[:4],
             "verified_formulas_json": matched_entry.verified_formulas_json,
             "legacy_topic_id": matched_entry.legacy_topic_id,
@@ -1470,12 +1486,14 @@ def format_curriculum_grounding_context(
     subj = bc.get("subject_name")
     verif = bc.get("verification_status") or "verified_official"
     chapter = bc.get("chapter_title") or state.get("active_topic_name")
+    source_page = bc.get("source_page")
     outcomes = bc.get("learning_outcomes") or []
 
     header_parts = [p for p in [board_name, pathway, cls_lbl, stream, f"Session {ay}"] if p]
     lines = [f"- Board Context: {' | '.join(header_parts)}"]
     if subj or chapter:
-        lines.append(f"- Focus Subject/Chapter: {subj or 'General'} -> {chapter or 'Session Scope'}")
+        page_note = f" (p. {source_page})" if isinstance(source_page, int) and source_page >= 1 else ""
+        lines.append(f"- Focus Subject/Chapter: {subj or 'General'} -> {chapter or 'Session Scope'}{page_note}")
     if bc.get("cross_board_override"):
         lines.append(
             f"- Source Attribution Rule: Student asked specifically about {board_name}; "
@@ -1490,8 +1508,10 @@ def format_curriculum_grounding_context(
     if verif != "verified_official":
         lines.append(
             "- Verification Caution: Chapter-level official PDF is pending verification; "
-            "never fabricate board exam marks, weightage, or unverified chapter syllabi."
+            "never state unverified topics as officially finalized or fabricate marks/weightage."
         )
+    else:
+        lines.append("- Grounding Status: Verified official board syllabus document.")
 
     if agent_role in ("teaching_agent", "quiz_agent", "evaluation_agent") and outcomes:
         lines.append(f"- Target Outcomes: {'; '.join(str(o)[:120] for o in outcomes[:3])}")

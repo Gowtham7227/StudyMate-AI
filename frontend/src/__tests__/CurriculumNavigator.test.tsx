@@ -333,4 +333,76 @@ describe('CurriculumNavigator Component', () => {
       expect(onProfileUpdated).toHaveBeenCalled();
     });
   });
+
+  it('displays compact verified vs pending coverage badge without extra admin controls', async () => {
+    vi.spyOn(api, 'getMyCurriculum').mockResolvedValueOnce(MOCK_CURRICULUM);
+    vi.spyOn(api, 'getSupportedBoards').mockResolvedValueOnce({
+      current_academic_year: '2026-2027',
+      boards: [
+        {
+          board_code: 'ap_ssc',
+          board_name: 'Andhra Pradesh SSC / SCERT',
+          jurisdiction: 'Andhra Pradesh',
+          education_level: 'school',
+          default_academic_year: '2026-2027',
+          academic_years: ['2026-2027'],
+          mediums: ['en-IN', 'te-IN'],
+          official_url: 'https://cse.ap.gov.in/',
+          class_options: [
+            {
+              class_or_year: 10,
+              class_label: 'Class 10',
+              pathway: 'ap_ssc',
+              pathway_label: 'AP SSC Secondary (Class 10)',
+              stream_code: null,
+              subjects: ['Mathematics', 'Physical Science'],
+            },
+          ],
+        },
+      ],
+    });
+    vi.spyOn(api, 'getMyCurriculumProfile').mockResolvedValueOnce({
+      student_id: 'std_test_curr_10',
+      is_explicit: true,
+      board_code: 'ap_ssc',
+      board_name: 'Andhra Pradesh SSC / SCERT',
+      academic_year: '2026-2027',
+      class_or_year: 10,
+      class_label: 'Class 10',
+      pathway: 'ap_ssc',
+      pathway_label: 'AP SSC Secondary (Class 10)',
+      stream_code: null,
+      selected_subjects: ['Mathematics', 'Physical Science'],
+      available_subjects: ['Mathematics', 'Physical Science'],
+      medium: 'en-IN',
+    });
+    vi.spyOn(api, 'getCurriculumCoverage').mockResolvedValueOnce({
+      student_id: 'std_test_curr_10',
+      total_documents: 2,
+      boards: [
+        {
+          board_code: 'ap_ssc',
+          board_name: 'Andhra Pradesh SSC / SCERT',
+          verified_documents: 1,
+          pending_documents: 1,
+          superseded_documents: 0,
+          verified_entries: 4,
+          pending_entries: 2,
+          coverage_complete: false,
+        },
+      ],
+    });
+
+    render(
+      <CurriculumNavigator
+        auth={{ token: 'tok_q', csrfToken: 'csrf_q' }}
+        onSelectTopic={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      const pill = screen.getByTestId('curriculum-coverage-pill');
+      expect(pill).toHaveTextContent('4 verified • 2 pending');
+    });
+  });
 });
