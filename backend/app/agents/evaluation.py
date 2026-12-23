@@ -16,6 +16,7 @@ from backend.app.services.multimodal_service import (
     build_compact_visual_context_summary,
     build_multimodal_evaluation_prompt_block,
 )
+from backend.app.services.question_intelligence_service import EvaluationIntelligenceService
 from backend.app.services.speech_cleaner import clean_text_for_speech
 from backend.app.services.token_observability import record_agent_llm_usage
 
@@ -31,6 +32,12 @@ class EvaluationResultSchema(BaseModel):
     first_error_step: Optional[str] = Field(default=None, description="First verifiable incorrect or missing step observed in student work")
     omitted_steps: Optional[List[str]] = Field(default=None, description="Important reasoning or calculation steps omitted by the student")
     visual_evidence_confident: bool = Field(default=True, description="True only when visual reading is clear enough to verify errors reliably")
+    diagnosis_category: Optional[str] = Field(default=None, description="One of: correct_complete, correct_answer_incomplete_reasoning, correct_method_calculation_error, conceptual_misunderstanding, partially_correct, uncertain_visual_evidence, incorrect")
+    what_was_correct: Optional[str] = Field(default=None, description="Specific part the student got right")
+    where_mistake_occurred: Optional[str] = Field(default=None, description="Exact step or unit where an issue occurred")
+    why_it_was_incorrect: Optional[str] = Field(default=None, description="Conceptual reason why it was wrong")
+    how_to_correct: Optional[str] = Field(default=None, description="Actionable correction step")
+    follow_up_question: Optional[str] = Field(default=None, description="One targeted follow-up check question")
 
 EVALUATION_SYSTEM_INSTRUCTION = """
 You are an expert Academic Evaluator for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
@@ -213,14 +220,63 @@ class EvaluationAgent:
         image_att = state.get("image_attachment")
         has_image = isinstance(image_att, dict) and bool(image_att.get("bytes")) and bool(image_att.get("mime_type"))
 
-        # Conservative deterministic exact-match fast path BEFORE invoking LLM
-        if not has_image and has_explicit_quiz and _is_confident_math_fast_path(expected_answer, student_ans):
+        # Conservative deterministic exact-match & nuanced fast path BEFORE invoking LLM
+        lang_pref = (state.get("student_context") or {}).get("preferred_language", "te-IN")
+        is_exact_match = (
+            not has_image
+            and has_explicit_quiz
+            and _is_confident_math_fast_path(expected_answer, student_ans)
+        )
+        if is_exact_match:
             from backend.app.services.learning_outcome_service import assess_transfer_answer_evidence
+
+            nuanced_match = EvaluationIntelligenceService.evaluate_deterministic_nuanced(
+                question_text=question_text,
+                expected_answer=expected_answer,
+                student_answer=student_ans,
+                topic_title=state.get("active_topic_name"),
+                language=lang_pref,
+                is_exact_math_match=True,
+            )
+            if nuanced_match is not None:
+                eval_data = {
+                    **nuanced_match,
+                    "step_by_step_solution": f"$${expected_answer}$$",
+                    "transfer_evidence": assess_transfer_answer_evidence(
+                        question_text=question_text,
+                        expected_answer=expected_answer,
+                        transcript=student_ans,
+                        is_correct=True,
+                        score=float(nuanced_match["score"]),
+                        has_active_misconception=bool(state.get("active_misconceptions")),
+                        difficulty=q_info.get("difficulty"),
+                        explicit_focus=q_info.get("assessment_focus"),
+                    ),
+                }
+                state["evaluation_result"] = eval_data
+                state["evaluation_diagnosis"] = {"diagnosis_category": eval_data.get("diagnosis_category")}
+                state["correctness"] = True
+                state["score"] = eval_data["score"]
+                state["misconceptions"] = []
+                visual_text = f"### 🎯 మూల్యాంకనం (Evaluation): ✅ సరైన సమాధానం! (Partial/Step Check)\n\n{eval_data['feedback']}"
+                state["final_response"] = visual_text
+                state["visual_content"] = visual_text
+                state["speech_text"] = eval_data["speech_text"]
+                blocks = parse_markdown_to_blocks(visual_text)
+                state["structured_content"] = {"title": "Answer Evaluation", "blocks": [b.model_dump() for b in blocks]}
+                record_agent_trace(
+                    state=state,
+                    agent_name="evaluation_agent",
+                    outcome="deterministic_incomplete_reasoning",
+                    handoff_reason="Final value exact match with omitted intermediate reasoning steps",
+                )
+                return state
 
             eval_data = {
                 "is_correct": True,
                 "score": 1.0,
                 "misconception": None,
+                "diagnosis_category": "correct_complete",
                 "step_by_step_solution": None,
                 "feedback": "సమాధానం సరిగ్గా ఉంది! (Correct!)",
                 "speech_text": "Correct answer!",
@@ -236,6 +292,7 @@ class EvaluationAgent:
                 ),
             }
             state["evaluation_result"] = eval_data
+            state["evaluation_diagnosis"] = {"diagnosis_category": "correct_complete"}
             state["correctness"] = True
             state["score"] = 1.0
             state["misconceptions"] = []
@@ -261,24 +318,41 @@ class EvaluationAgent:
         call_count = state.get("llm_call_count", 0)
         max_budget = state.get("max_llm_budget", 1)
         if call_count >= max_budget:
-            if PROMPT_INJECTION_REGEX.search(student_ans):
-                is_match = False
-            else:
-                is_match = _is_math_equivalent(expected_answer, student_ans) or (
-                    len(expected_answer) >= 3 and expected_answer.lower() in student_ans.lower()
+            nuanced = None
+            if not PROMPT_INJECTION_REGEX.search(student_ans) and has_explicit_quiz:
+                nuanced = EvaluationIntelligenceService.evaluate_deterministic_nuanced(
+                    question_text=question_text,
+                    expected_answer=expected_answer,
+                    student_answer=student_ans,
+                    topic_title=state.get("active_topic_name"),
+                    language=lang_pref,
                 )
-            eval_fallback = {
-                "is_correct": is_match,
-                "score": 1.0 if is_match else 0.0,
-                "misconception": None if is_match else "Incomplete or incorrect answer",
-                "step_by_step_solution": f"$${expected_answer}$$",
-                "feedback": "సమాధానం సరిగ్గా ఉంది! (Correct!)" if is_match else f"సరైన సమాధానం (Expected Answer): {expected_answer}",
-                "speech_text": "Correct answer!" if is_match else f"The expected answer is {clean_text_for_speech(expected_answer)}",
-            }
+            if nuanced is not None:
+                eval_fallback = {
+                    **nuanced,
+                    "step_by_step_solution": f"$${expected_answer}$$",
+                }
+            else:
+                if PROMPT_INJECTION_REGEX.search(student_ans):
+                    is_match = False
+                else:
+                    is_match = _is_math_equivalent(expected_answer, student_ans) or (
+                        len(expected_answer) >= 3 and expected_answer.lower() in student_ans.lower()
+                    )
+                eval_fallback = {
+                    "is_correct": is_match,
+                    "score": 1.0 if is_match else 0.0,
+                    "diagnosis_category": "correct_complete" if is_match else "incorrect",
+                    "misconception": None if is_match else "Incomplete or incorrect answer",
+                    "step_by_step_solution": f"$${expected_answer}$$",
+                    "feedback": "సమాధానం సరిగ్గా ఉంది! (Correct!)" if is_match else f"సరైన సమాధానం (Expected Answer): {expected_answer}",
+                    "speech_text": "Correct answer!" if is_match else f"The expected answer is {clean_text_for_speech(expected_answer)}",
+                }
             state["evaluation_result"] = eval_fallback
-            state["correctness"] = is_match
+            state["evaluation_diagnosis"] = {"diagnosis_category": eval_fallback.get("diagnosis_category")}
+            state["correctness"] = bool(eval_fallback["is_correct"])
             state["score"] = eval_fallback["score"]
-            state["misconceptions"] = [eval_fallback["misconception"]] if eval_fallback["misconception"] else []
+            state["misconceptions"] = [eval_fallback["misconception"]] if eval_fallback.get("misconception") else []
             state["final_response"] = eval_fallback["feedback"]
             state["visual_content"] = eval_fallback["feedback"]
             state["speech_text"] = eval_fallback["speech_text"]
@@ -286,7 +360,7 @@ class EvaluationAgent:
                 state=state,
                 agent_name="evaluation_agent",
                 outcome="budget_exhausted_fallback",
-                handoff_reason="Budget limit reached; returned deterministic answer equivalence evaluation",
+                handoff_reason="Budget limit reached; returned deterministic nuanced answer evaluation",
             )
             return state
 
@@ -389,6 +463,14 @@ class EvaluationAgent:
                 )
 
                 state["evaluation_result"] = eval_data
+                state["evaluation_diagnosis"] = {
+                    "diagnosis_category": eval_data.get("diagnosis_category")
+                    or (
+                        "uncertain_visual_evidence"
+                        if eval_data.get("ocr_uncertain")
+                        else ("correct_complete" if eval_data.get("is_correct") else "incorrect")
+                    )
+                }
                 state["correctness"] = eval_data["is_correct"]
                 state["score"] = eval_data["score"]
                 state["misconceptions"] = [eval_data["misconception"]] if eval_data.get("misconception") else []
@@ -425,21 +507,39 @@ class EvaluationAgent:
                     goal_topic_id=state.get("active_topic_id"),
                 )
             else:
-                if PROMPT_INJECTION_REGEX.search(student_ans):
-                    is_match = False
-                else:
-                    is_match = _is_math_equivalent(expected_answer, student_ans) or (
-                        len(expected_answer) >= 3 and expected_answer.lower() in student_ans.lower()
+                nuanced_nollm = None
+                if not PROMPT_INJECTION_REGEX.search(student_ans) and has_explicit_quiz:
+                    nuanced_nollm = EvaluationIntelligenceService.evaluate_deterministic_nuanced(
+                        question_text=question_text,
+                        expected_answer=expected_answer,
+                        student_answer=student_ans,
+                        topic_title=state.get("active_topic_name"),
+                        language=lang_pref,
                     )
-                eval_data = {
-                    "is_correct": is_match,
-                    "score": 1.0 if is_match else 0.0,
-                    "misconception": None if is_match else "Partial understanding",
-                    "step_by_step_solution": f"$${expected_answer}$$",
-                    "feedback": "Correct!" if is_match else f"The expected answer is: {expected_answer}",
-                    "speech_text": "Correct answer!" if is_match else f"The expected answer is {clean_text_for_speech(expected_answer)}",
-                }
+                if nuanced_nollm is not None:
+                    eval_data = {
+                        **nuanced_nollm,
+                        "step_by_step_solution": f"$${expected_answer}$$",
+                    }
+                    is_match = bool(eval_data["is_correct"])
+                else:
+                    if PROMPT_INJECTION_REGEX.search(student_ans):
+                        is_match = False
+                    else:
+                        is_match = _is_math_equivalent(expected_answer, student_ans) or (
+                            len(expected_answer) >= 3 and expected_answer.lower() in student_ans.lower()
+                        )
+                    eval_data = {
+                        "is_correct": is_match,
+                        "score": 1.0 if is_match else 0.0,
+                        "diagnosis_category": "correct_complete" if is_match else "incorrect",
+                        "misconception": None if is_match else "Partial understanding",
+                        "step_by_step_solution": f"$${expected_answer}$$",
+                        "feedback": "Correct!" if is_match else f"The expected answer is: {expected_answer}",
+                        "speech_text": "Correct answer!" if is_match else f"The expected answer is {clean_text_for_speech(expected_answer)}",
+                    }
                 state["evaluation_result"] = eval_data
+                state["evaluation_diagnosis"] = {"diagnosis_category": eval_data.get("diagnosis_category")}
                 state["correctness"] = is_match
                 state["score"] = eval_data["score"]
                 state["misconceptions"] = [eval_data["misconception"]] if eval_data.get("misconception") else []

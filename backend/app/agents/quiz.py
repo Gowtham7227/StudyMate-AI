@@ -1,4 +1,5 @@
-from typing import Optional, Dict, Any
+import json as _json
+from typing import Optional, Dict, Any, List
 from pydantic import BaseModel, Field
 from backend.app.agents.state import (
     AgentState,
@@ -16,6 +17,11 @@ from backend.app.services.llm_service import (
     invoke_llm_generate,
     resolve_task_model_preference,
 )
+from backend.app.services.question_intelligence_service import (
+    AdaptiveAssessmentPlanner,
+    AssessmentBlueprintBuilder,
+    QuestionQualityValidator,
+)
 from backend.app.services.speech_cleaner import clean_text_for_speech
 from backend.app.services.token_observability import record_agent_llm_usage
 
@@ -25,6 +31,10 @@ class QuizQuestionSchema(BaseModel):
     speech_text: Optional[str] = Field(default=None, description="Spoken-friendly question text for Gnani Timbre voice TTS without raw LaTeX")
     hint: str = Field(description="Helpful guiding hint without giving away the exact answer")
     difficulty: str = Field(description="Difficulty level: easy, medium, or challenging")
+    question_format: Optional[str] = Field(default=None, description="Pedagogical format e.g. mcq, numerical, short_answer, assertion_reasoning")
+    cognitive_level: Optional[str] = Field(default=None, description="Bloom level: remember, understand, apply, analyze, evaluate, create")
+    options: Optional[List[str]] = Field(default=None, description="Answer choices when question_format is mcq or multiple_select")
+    data_context: Optional[str] = Field(default=None, description="Explicit table, coordinates, or figure context if diagram/graph question")
 
 QUIZ_AGENT_SYSTEM_INSTRUCTION = """
 You are a specialized Quiz Examiner for Indian school (Classes 1-10) and Intermediate (MPC & BiPC) students.
@@ -36,6 +46,78 @@ Rules:
 5. Ensure the difficulty is tailored to the student's enrolled grade and stream.
 6. Provide a constructive hint that guides the student's thinking.
 """
+
+def _build_validated_fallback_question(
+    *,
+    topic_display: str,
+    formulas: str,
+    objectives: str,
+    blueprint: Dict[str, Any],
+    adaptive_rec: Dict[str, Any],
+    fallback_topic_title: Optional[str],
+    prior_texts: List[str],
+) -> Dict[str, Any]:
+    """Build an unambiguous curriculum-grounded fallback question avoiding prior duplicates."""
+    target_diff = adaptive_rec["difficulty"]
+    board_lbl = blueprint.get("board_name") or "curriculum"
+    subj_lbl = blueprint.get("subject_name") or "subject"
+    formulas_clean = formulas if (formulas and formulas != "None") else None
+    parsed_objs = []
+    if objectives and objectives != "None":
+        try:
+            loaded = _json.loads(objectives)
+            if isinstance(loaded, list):
+                parsed_objs = [str(x).strip() for x in loaded if str(x).strip()]
+        except Exception:
+            parsed_objs = [objectives.strip()]
+
+    candidates = []
+    if formulas_clean:
+        candidates.append((
+            f"State the standard relation or formula in {topic_display} ({board_lbl} {subj_lbl}) and describe what each variable stands for.",
+            formulas_clean,
+            f"Check your {topic_display} textbook formula summary carefully.",
+        ))
+    if parsed_objs:
+        candidates.append((
+            f"Explain how to achieve this {topic_display} outcome in {subj_lbl}: {parsed_objs[0]}",
+            parsed_objs[0],
+            f"Think step by step about the core concept in {topic_display}.",
+        ))
+    candidates.append((
+        f"Summarize the key principle and one classroom application of {topic_display} in {subj_lbl}.",
+        f"Core definition and verified principle of {topic_display}.",
+        f"Review the introductory concept section of {topic_display}.",
+    ))
+
+    chosen_q, chosen_ans, chosen_hint = candidates[0]
+    for q_txt, a_txt, h_txt in candidates:
+        if all(q_txt.lower() != prev.lower() for prev in prior_texts):
+            chosen_q, chosen_ans, chosen_hint = q_txt, a_txt, h_txt
+            break
+
+    q_out = validate_and_enforce_quiz_metadata(
+        {
+            "question_text": chosen_q,
+            "expected_answer": chosen_ans,
+            "speech_text": clean_text_for_speech(chosen_q),
+            "hint": chosen_hint,
+            "difficulty": target_diff,
+            "question_format": "short_answer",
+            "cognitive_level": blueprint.get("cognitive_level", "understand"),
+            "origin_type": "deterministic_fallback",
+        },
+        adaptive_rec,
+        fallback_topic_title=fallback_topic_title,
+    )
+    rep = QuestionQualityValidator.validate(q_out, blueprint=blueprint, prior_question_texts=prior_texts)
+    audit = rep.to_audit_dict()
+    audit["validation_status"] = "fallback"
+    q_out["quality_report"] = audit
+    q_out["blueprint"] = blueprint
+    q_out["question_hash"] = rep.question_hash
+    return q_out
+
 
 class QuizAgent:
     """
@@ -103,22 +185,47 @@ class QuizAgent:
             else "foundational_recall"
         )
 
+        board_ctx = state.get("board_curriculum_context") if isinstance(state.get("board_curriculum_context"), dict) else {}
+        subject_name = (board_ctx or {}).get("subject_name") or state.get("requested_subject")
+        mm_eval_uncertain = bool((state.get("evaluation_result") or {}).get("ocr_uncertain"))
+        assessment_plan = AdaptiveAssessmentPlanner.plan(
+            user_query=state.get("user_message"),
+            adaptive_recommendation=adaptive_rec,
+            subject_name=subject_name,
+            learning_outcome_profile=outcome_prof,
+            active_misconceptions=state.get("active_misconceptions"),
+            ocr_uncertain=mm_eval_uncertain,
+            exam_readiness=state.get("exam_readiness"),
+        )
+        blueprint = AssessmentBlueprintBuilder.build_blueprint(
+            board_curriculum_context=board_ctx,
+            student_context=student_ctx,
+            topic_id=state.get("active_topic_id"),
+            topic_title=topic_display if topic else None,
+            question_format=assessment_plan["question_format"],
+            cognitive_level=assessment_plan["cognitive_level"],
+            difficulty=target_diff,
+        )
+        state["assessment_blueprint"] = blueprint
+        prior_texts = list(state.get("prior_question_texts") or [])
+        prior_hashes = set(state.get("prior_question_hashes") or [])
+        objectives = state.get("learning_objectives_json") or "None"
+
         # Check LLM budget BEFORE making an LLM call
         call_count = state.get("llm_call_count", 0)
         max_budget = state.get("max_llm_budget", 1)
         if call_count >= max_budget:
             # Deterministic budget-limit fallback question
-            fallback_q = validate_and_enforce_quiz_metadata(
-                {
-                    "question_text": f"What is the standard formula used in {topic_display}?",
-                    "expected_answer": formulas,
-                    "speech_text": f"What is the standard formula used in {topic_display}?",
-                    "hint": "Check your textbook summary section.",
-                    "difficulty": target_diff,
-                },
-                adaptive_rec,
+            fallback_q = _build_validated_fallback_question(
+                topic_display=topic_display,
+                formulas=formulas,
+                objectives=objectives,
+                blueprint=blueprint,
+                adaptive_rec=adaptive_rec,
                 fallback_topic_title=topic,
+                prior_texts=prior_texts,
             )
+            state["question_quality_audit"] = fallback_q.get("quality_report")
             state["quiz_question"] = fallback_q
             state["final_response"] = (
                 f"### ❓ ప్రశ్న (Question)\n{fallback_q['question_text']}\n\n"
@@ -180,23 +287,25 @@ class QuizAgent:
 
         prompt = (
             f"Generate one syllabus-grounded quiz question for a {tier} grade {grade} student ({stream}).\n"
-            f"Active Topic: {topic_display}.\n"
+            f"Board / Pathway: {blueprint['board_name']} ({blueprint['pathway_label']}, {blueprint['academic_year']}).\n"
+            f"Subject / Chapter: {blueprint['subject_name']} -> {topic_display}.\n"
             f"Verified Formulas: {formulas}.\n"
             f"Learning Objectives: {objectives}.\n"
             f"Target Difficulty: {target_diff} (strictly match this deterministic difficulty).\n"
+            f"Target Format: {assessment_plan['question_format']} | Cognitive Level: {assessment_plan['cognitive_level']}.\n"
             f"Adaptive Calibration Context: {adaptive_note}\n"
             f"Language: {lang}.\n"
             f"{transfer_instruction}"
             f"{misc_focus}"
             f"{visual_quiz_note}"
             f"{personal_ctx}\n"
+            "Ensure expected_answer is unambiguous, mathematically exact, and aligned to the subject/stream. "
             "Format the question with LaTeX math ($...$) if it contains equations. "
             "Provide natural speech text for voice synthesis without raw LaTeX."
         )
 
         try:
             if self.llm_service:
-                state["llm_call_count"] = call_count + 1
                 quiz_complexity = (
                     "high"
                     if (
@@ -215,40 +324,111 @@ class QuizAgent:
                     "quiz_agent",
                     complexity=quiz_complexity,
                 )
-                res = await invoke_llm_generate(
-                    self.llm_service,
-                    prompt=prompt,
-                    system_instruction=QUIZ_AGENT_SYSTEM_INSTRUCTION,
-                    temperature=0.4,
-                    json_schema=QuizQuestionSchema,
-                    preferred_model=preferred_model,
-                )
-                record_agent_llm_usage(
-                    state,
-                    agent_name="quiz_agent",
-                    model=getattr(res, "model", None),
-                    usage=getattr(res, "usage", None),
-                    latency_ms=getattr(res, "latency_ms", None),
-                    streamed=False,
-                )
-                if res.parsed_json and isinstance(res.parsed_json, QuizQuestionSchema):
-                    q_data = res.parsed_json.model_dump()
-                else:
-                    q_data = {
-                        "question_text": res.content,
-                        "expected_answer": "Verified formula",
-                        "speech_text": clean_text_for_speech(res.content),
-                        "hint": "Think about the key principles.",
-                        "difficulty": target_diff,
-                    }
+
+                async def _invoke_once(gen_prompt: str) -> Dict[str, Any]:
+                    state["llm_call_count"] = int(state.get("llm_call_count", 0) or 0) + 1
+                    res = await invoke_llm_generate(
+                        self.llm_service,
+                        prompt=gen_prompt,
+                        system_instruction=QUIZ_AGENT_SYSTEM_INSTRUCTION,
+                        temperature=0.4,
+                        json_schema=QuizQuestionSchema,
+                        preferred_model=preferred_model,
+                    )
+                    record_agent_llm_usage(
+                        state,
+                        agent_name="quiz_agent",
+                        model=getattr(res, "model", None),
+                        usage=getattr(res, "usage", None),
+                        latency_ms=getattr(res, "latency_ms", None),
+                        streamed=False,
+                    )
+                    if res.parsed_json and isinstance(res.parsed_json, QuizQuestionSchema):
+                        parsed_d = res.parsed_json.model_dump()
+                    else:
+                        parsed_d = {
+                            "question_text": res.content,
+                            "expected_answer": formulas if (formulas and formulas != "None") else f"Verified syllabus concept in {topic_display}.",
+                            "speech_text": clean_text_for_speech(res.content),
+                            "hint": "Think about the key principles.",
+                            "difficulty": target_diff,
+                        }
+                    if not parsed_d.get("question_format"):
+                        parsed_d["question_format"] = (
+                            assessment_plan.get("explicit_format")
+                            or ("mcq" if parsed_d.get("options") else "short_answer")
+                        )
+                    if not parsed_d.get("cognitive_level"):
+                        parsed_d["cognitive_level"] = assessment_plan["cognitive_level"]
+                    return parsed_d
+
+                q_data = await _invoke_once(prompt)
                 q_data = validate_and_enforce_quiz_metadata(
                     q_data, adaptive_rec, fallback_topic_title=topic
                 )
+                q_report = QuestionQualityValidator.validate(
+                    q_data,
+                    blueprint=blueprint,
+                    prior_question_texts=prior_texts,
+                    prior_question_hashes=prior_hashes,
+                    has_image_attachment=bool(state.get("image_attachment")),
+                )
+
+                origin_type = "generated_llm"
+                if not q_report.passed:
+                    # Bounded single regeneration if budget remains; otherwise validated fallback
+                    if int(state.get("llm_call_count", 0) or 0) < max_budget:
+                        regen_prompt = (
+                            f"{prompt}\n\n"
+                            f"CORRECTION REQUIRED: Previous candidate failed quality validation on: "
+                            f"{', '.join(q_report.blocking_issues)}. "
+                            "Generate a clean, non-duplicate, mathematically verified replacement."
+                        )
+                        q_data = validate_and_enforce_quiz_metadata(
+                            await _invoke_once(regen_prompt),
+                            adaptive_rec,
+                            fallback_topic_title=topic,
+                        )
+                        q_report = QuestionQualityValidator.validate(
+                            q_data,
+                            blueprint=blueprint,
+                            prior_question_texts=prior_texts,
+                            prior_question_hashes=prior_hashes,
+                            has_image_attachment=bool(state.get("image_attachment")),
+                        )
+                        if q_report.passed:
+                            q_report.validation_status = "regenerated"
+
+                if not q_report.passed:
+                    q_data = _build_validated_fallback_question(
+                        topic_display=topic_display,
+                        formulas=formulas,
+                        objectives=objectives,
+                        blueprint=blueprint,
+                        adaptive_rec=adaptive_rec,
+                        fallback_topic_title=topic,
+                        prior_texts=prior_texts,
+                    )
+                    audit_dict = dict(q_data.get("quality_report") or {})
+                    audit_dict["rejected_issues"] = q_report.blocking_issues
+                else:
+                    audit_dict = q_report.to_audit_dict()
+                    q_data["origin_type"] = origin_type
+                    q_data["quality_report"] = audit_dict
+                    q_data["blueprint"] = blueprint
+                    q_data["question_hash"] = q_report.question_hash
+
+                state["question_quality_audit"] = audit_dict
                 q_data["assessment_focus"] = assessment_focus
+                q_data["question_format"] = q_data.get("question_format") or assessment_plan["question_format"]
+                q_data["cognitive_level"] = q_data.get("cognitive_level") or assessment_plan["cognitive_level"]
 
                 state["quiz_question"] = q_data
+                opts_block = ""
+                if isinstance(q_data.get("options"), list) and q_data["options"]:
+                    opts_block = "\n" + "\n".join(f"- {o}" for o in q_data["options"][:6]) + "\n"
                 state["final_response"] = (
-                    f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n"
+                    f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n{opts_block}\n"
                     f"*సూచన (Hint):* {q_data['hint']}"
                 )
                 if q_data.get("selection_reason"):
@@ -260,6 +440,8 @@ class QuizAgent:
                     "selection_reason": q_data.get("selection_reason"),
                     "recommended_difficulty": q_data["difficulty"],
                     "assessment_focus": assessment_focus,
+                    "question_format": q_data["question_format"],
+                    "cognitive_level": q_data["cognitive_level"],
                     "blocks": [
                         ContentBlock(
                             type="knowledge_check",
@@ -273,7 +455,7 @@ class QuizAgent:
                     state=state,
                     agent_name="quiz_agent",
                     outcome="quiz_generated",
-                    handoff_reason=f"Generated {target_diff} question for {topic_display} ({adaptive_rec.get('reason_code')})",
+                    handoff_reason=f"Generated {target_diff} question for {topic_display} ({adaptive_rec.get('reason_code')}, quality={audit_dict.get('validation_status')})",
                 )
                 record_agent_handoff(
                     state,
@@ -284,17 +466,16 @@ class QuizAgent:
                     goal_topic_id=state.get("active_topic_id"),
                 )
             else:
-                q_data = validate_and_enforce_quiz_metadata(
-                    {
-                        "question_text": f"State the core mathematical relationship of {topic_display}.",
-                        "expected_answer": formulas,
-                        "speech_text": f"State the core mathematical relationship of {topic_display}.",
-                        "hint": "Refer to the chapter summary.",
-                        "difficulty": target_diff,
-                    },
-                    adaptive_rec,
+                q_data = _build_validated_fallback_question(
+                    topic_display=topic_display,
+                    formulas=formulas,
+                    objectives=objectives,
+                    blueprint=blueprint,
+                    adaptive_rec=adaptive_rec,
                     fallback_topic_title=topic,
+                    prior_texts=prior_texts,
                 )
+                state["question_quality_audit"] = q_data.get("quality_report")
                 state["quiz_question"] = q_data
                 state["final_response"] = (
                     f"### ❓ ప్రశ్న (Question)\n{q_data['question_text']}\n\n"

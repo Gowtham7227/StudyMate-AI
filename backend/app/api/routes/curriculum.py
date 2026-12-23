@@ -595,3 +595,75 @@ async def admin_compute_curriculum_diff(
     except ValueError as exc:
         await db.rollback()
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc)) from exc
+
+
+# ---------------------------------------------------------------------------
+# Phase R — Student-Safe Assessment Blueprints & Provenance Audit Summary
+# ---------------------------------------------------------------------------
+
+
+@router.get("/blueprints")
+async def get_student_assessment_blueprints(
+    topic_query: Optional[str] = None,
+    question_format: str = "short_answer",
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+):
+    """
+    Return a curriculum-grounded assessment blueprint and strictly student-scoped
+    provenance summary without leaking raw prompts or unconfirmed exam weightage.
+    """
+    from backend.app.db.models.question_intelligence import QuestionProvenanceRecord
+    from backend.app.services.curriculum_intelligence_service import (
+        resolve_board_aware_curriculum_context,
+    )
+    from backend.app.services.question_intelligence_service import AssessmentBlueprintBuilder
+
+    bc = await resolve_board_aware_curriculum_context(
+        db,
+        query=topic_query or "Mathematics",
+        student_id=current_student.id,
+        student_context={
+            "grade_or_year": current_student.grade_or_year,
+            "education_level": current_student.education_level,
+            "group_stream": current_student.group_stream,
+            "preferred_language": current_student.preferred_language,
+        },
+    )
+    bp = AssessmentBlueprintBuilder.build_blueprint(
+        board_curriculum_context=bc,
+        student_context={
+            "grade_or_year": current_student.grade_or_year,
+            "education_level": current_student.education_level,
+            "group_stream": current_student.group_stream,
+        },
+        question_format=question_format,
+    )
+    prov_rows = (
+        await db.execute(
+            select(QuestionProvenanceRecord)
+            .where(QuestionProvenanceRecord.student_id == current_student.id)
+            .order_by(desc(QuestionProvenanceRecord.created_at))
+            .limit(20)
+        )
+    ).scalars().all()
+    recent_prov = [
+        {
+            "id": p.id,
+            "topic_id": p.topic_id,
+            "origin_type": p.origin_type,
+            "question_format": p.question_format,
+            "cognitive_level": p.cognitive_level,
+            "difficulty": p.difficulty,
+            "validation_status": p.validation_status,
+            "quality_score": p.quality_score,
+            "provenance_version": p.provenance_version,
+            "reuse_eligible": bool(p.reuse_eligible),
+        }
+        for p in prov_rows
+    ]
+    return {
+        "student_id": current_student.id,
+        "blueprint": bp,
+        "recent_provenance": recent_prov,
+    }

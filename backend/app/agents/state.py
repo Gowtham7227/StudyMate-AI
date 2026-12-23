@@ -115,11 +115,16 @@ class AgentState(TypedDict, total=False):
     student_answers: Optional[List[Dict[str, Any]]]
     pending_quiz: Optional[Dict[str, Any]]
     quiz_status: Optional[str]
+    assessment_blueprint: Optional[Dict[str, Any]]
+    prior_question_texts: Optional[List[str]]
+    prior_question_hashes: Optional[List[str]]
+    question_quality_audit: Optional[Dict[str, Any]]
 
     # -------------------------------------------------------------------------
     # 6. Evaluation & Diagnosis
     # -------------------------------------------------------------------------
     evaluation_result: Optional[Dict[str, Any]]  # Preserved
+    evaluation_diagnosis: Optional[Dict[str, Any]]
     correctness: Optional[bool]
     score: Optional[float]
     misconceptions: Optional[List[str]]
@@ -641,6 +646,19 @@ def format_personal_teacher_context(
             lines.append("- Quiet boundary: Answer directly without unsolicited reminders or extra nudges.")
 
     board_block = format_curriculum_grounding_context(state, agent_role)
+    bp = state.get("assessment_blueprint")
+    if isinstance(bp, dict) and agent_role in ("quiz_agent", "teaching_agent", "evaluation_agent", "study_planner"):
+        fmt = bp.get("question_format") or "short_answer"
+        cog = bp.get("cognitive_level") or "understand"
+        ver = bp.get("verification_status") or "pending_verification"
+        lines.append(
+            f"- Assessment Blueprint: format={fmt}, cognitive={cog}, syllabus_status={ver} (never invent board weightage)"
+        )
+    diag = state.get("evaluation_diagnosis")
+    if isinstance(diag, dict) and agent_role in ("teaching_agent", "study_planner", "student_mentor"):
+        cat = diag.get("diagnosis_category")
+        if cat:
+            lines.append(f"- Recent Assessment Diagnosis: {cat}")
     if not lines and not board_block:
         return ""
     header = f"Personal Teacher Context ({agent_role}):\n" + "\n".join(lines) + "\n" if lines else ""

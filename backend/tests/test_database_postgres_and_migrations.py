@@ -209,6 +209,7 @@ async def test_migration_runner_applies_once_and_preserves_data(tmp_path):
         "0004_personal_teacher_memory",
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
+        "0007_question_intelligence",
     ]
 
     ran = await run_migrations(target_engine=eng)
@@ -219,6 +220,7 @@ async def test_migration_runner_applies_once_and_preserves_data(tmp_path):
         "0004_personal_teacher_memory",
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
+        "0007_question_intelligence",
     ]
 
     # Insert sample record and confirm re-running migrations is a safe no-op preserving data
@@ -231,7 +233,7 @@ async def test_migration_runner_applies_once_and_preserves_data(tmp_path):
             )
         )
         cur = await get_current_revision(conn)
-        assert cur == "0006_curriculum_ingestion"
+        assert cur == "0007_question_intelligence"
 
     ran_again = await run_migrations(target_engine=eng)
     assert ran_again == []

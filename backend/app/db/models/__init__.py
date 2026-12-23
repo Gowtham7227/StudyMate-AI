@@ -18,6 +18,10 @@ from backend.app.db.models.curriculum_registry import (
     CurriculumVersionDiff,
     StudentCurriculumProfile,
 )
+from backend.app.db.models.question_intelligence import (
+    AssessmentBlueprint,
+    QuestionProvenanceRecord,
+)
 
 __all__ = [
     "Base",
@@ -52,4 +56,6 @@ __all__ = [
     "CurriculumIngestionRecord",
     "CurriculumVersionDiff",
     "StudentCurriculumProfile",
+    "AssessmentBlueprint",
+    "QuestionProvenanceRecord",
 ]

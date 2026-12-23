@@ -67,7 +67,8 @@ STUDY_PLAN_REGEX = re.compile(
 STUDY_PLAN_TELUGU = ["షెడ్యూల్", "టైమ్‌టేబుల్", "టైంటేబుల్", "ప్లాన్"]
 
 QUIZ_REGEX = re.compile(
-    r"\b(quiz|test\s+me|(?:give|ask)\s+(?:me\s+)?(?:some\s+|a\s+|practice\s+)?questions?|practice\s+questions?|start\s+quiz)\b",
+    r"\b(quiz|test\s+me|(?:give|ask)\s+(?:me\s+)?(?:some\s+|a\s+|practice\s+)?questions?|practice\s+questions?|start\s+quiz"
+    r"|(?:give|start|take|conduct|run)\s+(?:me\s+)?(?:a\s+|an\s+)?[\w\s,-]{0,45}?\btest)\b",
     re.IGNORECASE
 )
 QUIZ_TELUGU = ["క్విజ్", "నన్ను పరీక్షించండి", "ప్రశ్న అడగండి", "టెస్ట్ చేయండి"]
@@ -1235,6 +1236,25 @@ class MasterOrchestrator:
                     student_id=student_id,
                     student_context=state.get("student_context"),
                 )
+            except Exception:
+                pass
+
+        if (
+            self.db_session
+            and student_id
+            and state.get("workflow") in (WorkflowType.QUIZ_GENERATION.value, WorkflowType.EVALUATION_REMEDIATION_AND_QUIZ.value, WorkflowType.CONCEPT_REMEDIATION.value)
+            and state.get("prior_question_texts") is None
+        ):
+            try:
+                from backend.app.services.question_intelligence_service import QuestionProvenanceService
+
+                p_texts, p_hashes = await QuestionProvenanceService.get_recent_student_question_history(
+                    self.db_session,
+                    student_id=student_id,
+                    topic_id=state.get("active_topic_id"),
+                )
+                state["prior_question_texts"] = p_texts
+                state["prior_question_hashes"] = sorted(p_hashes)
             except Exception:
                 pass
 

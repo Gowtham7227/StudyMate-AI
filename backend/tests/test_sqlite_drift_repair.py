@@ -191,6 +191,7 @@ async def test_correct_schema_is_noop_and_passes_migrations(tmp_path):
         "0004_personal_teacher_memory",
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
+        "0007_question_intelligence",
     ]
     await eng.dispose()
 
@@ -256,6 +257,7 @@ async def test_missing_fk_drift_repaired_preserving_data_constraints_and_indexes
         "0004_personal_teacher_memory",
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
+        "0007_question_intelligence",
     ]
     await eng_post.dispose()
 
@@ -353,6 +355,7 @@ async def test_duplicate_repair_and_duplicate_migration_execution_are_idempotent
         "0004_personal_teacher_memory",
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
+        "0007_question_intelligence",
     ]
     assert run2 == []
     await eng.dispose()

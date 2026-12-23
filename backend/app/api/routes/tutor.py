@@ -1489,6 +1489,39 @@ async def execute_tutor_turn(
             fresh_q_data["id"] = new_qq_id
             fresh_q_data["quiz_id"] = new_quiz.id
 
+            # Phase R: Persist student-scoped question provenance & assessment blueprint
+            try:
+                from backend.app.services.question_intelligence_service import (
+                    AssessmentBlueprintBuilder,
+                    QuestionProvenanceService,
+                )
+
+                bp_dict = fresh_q_data.get("blueprint") or result_state.get("assessment_blueprint")
+                bp_id: Optional[str] = None
+                if isinstance(bp_dict, dict):
+                    bp_row = await AssessmentBlueprintBuilder.persist_blueprint(db, bp_dict)
+                    bp_id = bp_row.id
+
+                await QuestionProvenanceService.record_provenance(
+                    db,
+                    student_id=current_student.id,
+                    question_text=new_qq.question_text,
+                    question_id=new_qq.id,
+                    quiz_id=new_quiz.id,
+                    blueprint_id=bp_id,
+                    document_id=bp_dict.get("source_document_id") if isinstance(bp_dict, dict) else None,
+                    topic_id=new_quiz.topic_id,
+                    origin_type=str(fresh_q_data.get("origin_type") or "generated_llm"),
+                    question_format=str(fresh_q_data.get("question_format") or "short_answer"),
+                    cognitive_level=str(fresh_q_data.get("cognitive_level") or "understand"),
+                    difficulty=str(fresh_q_data.get("difficulty") or new_quiz.difficulty),
+                    quality_report=fresh_q_data.get("quality_report") or result_state.get("question_quality_audit"),
+                    provenance_version=1,
+                    reuse_eligible=True,
+                )
+            except Exception:
+                pass
+
         # 9. Cumulative Topic Mastery Update
         # Persist updated mastery ONLY after valid, OCR-confident evaluation and not on duplicate submission
         perf_data = result_state.get("performance_analysis")
