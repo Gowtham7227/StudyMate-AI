@@ -236,6 +236,74 @@ export interface CompanionContinuitySummary {
   continue_prompt?: string | null;
 }
 
+export interface ProactiveOpportunitySummary {
+  opportunity_type: string;
+  topic_id?: string | null;
+  topic_title?: string | null;
+  plan_id?: string | null;
+  goal_title?: string | null;
+  source_task_id?: string | null;
+  evidence_refs?: string[];
+  priority_score: number;
+  confidence: number;
+  recommended_action: string;
+  recommended_agent: string;
+  expires_at?: string | null;
+  lifecycle_status: string;
+  why_recommended: string;
+  difficulty?: string | null;
+  suggested_prompt?: string | null;
+}
+
+export interface ProactiveDecisionSummary {
+  decision_mode: 'suggest' | 'wait' | 'no_action';
+  should_surface: boolean;
+  suppression_reason?: string | null;
+  primary_opportunity?: ProactiveOpportunitySummary | null;
+  secondary_opportunities?: ProactiveOpportunitySummary[];
+  opportunities_considered_count?: number;
+  max_tasks_to_surface?: number;
+  in_quiet_period?: boolean;
+  in_preferred_window?: boolean;
+  proactive_opt_in?: boolean;
+  proactive_frequency?: 'low' | 'balanced' | 'high';
+  preferred_interaction_mode?: 'voice' | 'text' | 'mixed';
+  status_note?: string | null;
+}
+
+export interface ProactiveCompanionPreferences {
+  proactive_opt_in: boolean;
+  proactive_frequency: 'low' | 'balanced' | 'high';
+  preferred_interaction_mode: 'voice' | 'text' | 'mixed';
+  preferred_learning_window: 'morning' | 'afternoon' | 'evening' | 'night' | 'anytime';
+  quiet_hours_start?: number | null;
+  quiet_hours_end?: number | null;
+  timezone_offset_minutes?: number;
+  revision_cadence_days?: number | null;
+  allow_voice_checkins?: boolean;
+  in_quiet_period?: boolean;
+  preferred_language?: string;
+  explanation_depth?: string;
+  learning_style?: string;
+  revision_style?: string;
+}
+
+export interface UpdateProactivePreferencesRequest {
+  preferred_language?: 'te-IN' | 'en-IN' | 'tanglish';
+  explanation_depth?: 'concise' | 'standard' | 'detailed_step_by_step';
+  learning_style?: 'concept_first' | 'example_first' | 'formula_rigorous';
+  revision_style?: 'spaced_quiz' | 'socratic_review' | 'flashcard_prompt';
+  proactive_opt_in?: boolean;
+  proactive_frequency?: 'low' | 'balanced' | 'high';
+  preferred_interaction_mode?: 'voice' | 'text' | 'mixed';
+  preferred_learning_window?: 'morning' | 'afternoon' | 'evening' | 'night' | 'anytime';
+  quiet_hours_start?: number | null;
+  quiet_hours_end?: number | null;
+  timezone_offset_minutes?: number;
+  revision_cadence_days?: number | null;
+  allow_voice_checkins?: boolean;
+}
+
 export interface CompanionBriefResponse {
   student_id: string;
   student_nickname: string;
@@ -264,6 +332,8 @@ export interface CompanionBriefResponse {
   } | null;
   active_goal?: LearningGoalSummary | null;
   proactive_tasks?: ProactiveLearningTask[];
+  proactive_decision?: ProactiveDecisionSummary | null;
+  proactive_preferences?: ProactiveCompanionPreferences | null;
   continuity_summary?: CompanionContinuitySummary | null;
   learning_objective?: CompanionLearningObjectiveSummary | null;
   outcome_summary?: CompanionOutcomeSummary | null;
@@ -1505,5 +1575,45 @@ export async function updateLearnerPreferences(
     throw new ApiError(response.status, detail);
   }
 
+  return response.json();
+}
+
+export async function getTutorPreferences(
+  auth?: StudentAuthContext
+): Promise<ProactiveCompanionPreferences> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/preferences`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function updateTutorPreferences(
+  prefs: UpdateProactivePreferencesRequest,
+  auth?: StudentAuthContext
+): Promise<ProactiveCompanionPreferences> {
+  const response = await fetchWithAuth(`${BASE_URL}/tutor/preferences`, {
+    method: 'PUT',
+    auth,
+    body: JSON.stringify(prefs),
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
   return response.json();
 }

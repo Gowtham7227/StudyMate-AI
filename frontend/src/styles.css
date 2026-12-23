@@ -3292,6 +3292,75 @@ body {
   display: inline-block;
 }
 
+.companion-quiet-pill {
+  background: #f1f5f9;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 0.16rem 0.55rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.companion-prefs-toggle-btn {
+  background: #ffffff;
+  color: #334155;
+  border: 1px solid #cbd5e1;
+  border-radius: 999px;
+  padding: 0.16rem 0.55rem;
+  font-size: 0.74rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.companion-why-badge {
+  margin-top: 0.35rem;
+  font-size: 0.82rem;
+  color: #1e293b;
+  background: #fefce8;
+  border: 1px solid #fef08a;
+  border-radius: 8px;
+  padding: 0.3rem 0.6rem;
+  display: inline-block;
+}
+
+.companion-prefs-panel {
+  margin-top: 0.65rem;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 0.65rem 0.8rem;
+}
+
+.companion-prefs-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem 1rem;
+  align-items: center;
+}
+
+.companion-pref-field {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  font-size: 0.8rem;
+  color: #1e293b;
+}
+
+.companion-pref-field select {
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  padding: 0.2rem 0.4rem;
+  font-size: 0.78rem;
+  background: #ffffff;
+}
+
+.companion-prefs-actions {
+  margin-top: 0.55rem;
+  display: flex;
+  justify-content: flex-end;
+}
+
 @media (max-width: 640px) {
   .companion-composer-row,
   .quiz-quick-reply-form {

@@ -361,6 +361,10 @@ async def start_learning_task(
 ) -> Dict[str, Any]:
     """Mark an eligible student learning task active and return companion resume context."""
     from backend.app.services.learning_runtime_service import LearningRuntimeService
+    from backend.app.services.proactive_companion_engine import (
+        _map_task_type_to_opportunity,
+        record_proactive_interaction_feedback,
+    )
 
     res = await LearningRuntimeService.start_or_resume_task(
         db,
@@ -373,6 +377,14 @@ async def start_learning_task(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Learning task not found or cannot be started.",
         )
+    task_meta = res.get("task") or {}
+    await record_proactive_interaction_feedback(
+        db,
+        student_id=current_student.id,
+        action="accepted",
+        opportunity_type=_map_task_type_to_opportunity(str(task_meta.get("task_type") or "")),
+        topic_id=res.get("topic_id"),
+    )
     await db.commit()
     return res
 
@@ -389,6 +401,10 @@ async def snooze_learning_task(
         LearningRuntimeService,
         serialize_task_for_student,
     )
+    from backend.app.services.proactive_companion_engine import (
+        _map_task_type_to_opportunity,
+        record_proactive_interaction_feedback,
+    )
 
     task = await LearningRuntimeService.snooze_task(
         db,
@@ -401,6 +417,13 @@ async def snooze_learning_task(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Learning task not found.",
         )
+    await record_proactive_interaction_feedback(
+        db,
+        student_id=current_student.id,
+        action="deferred",
+        opportunity_type=_map_task_type_to_opportunity(task.task_type),
+        topic_id=task.topic_id,
+    )
     await db.commit()
     return {
         "status": "snoozed",
@@ -419,6 +442,10 @@ async def dismiss_learning_task(
         LearningRuntimeService,
         serialize_task_for_student,
     )
+    from backend.app.services.proactive_companion_engine import (
+        _map_task_type_to_opportunity,
+        record_proactive_interaction_feedback,
+    )
 
     task = await LearningRuntimeService.dismiss_task(
         db,
@@ -430,6 +457,13 @@ async def dismiss_learning_task(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Learning task not found.",
         )
+    await record_proactive_interaction_feedback(
+        db,
+        student_id=current_student.id,
+        action="dismissed",
+        opportunity_type=_map_task_type_to_opportunity(task.task_type),
+        topic_id=task.topic_id,
+    )
     await db.commit()
     return {
         "status": "dismissed",
@@ -437,8 +471,63 @@ async def dismiss_learning_task(
     }
 
 
+class ProactivePreferencesUpdateRequest(BaseModel):
+    preferred_language: Optional[str] = None
+    explanation_depth: Optional[str] = None
+    learning_style: Optional[str] = None
+    revision_style: Optional[str] = None
+    proactive_opt_in: Optional[bool] = None
+    proactive_frequency: Optional[str] = None
+    preferred_interaction_mode: Optional[str] = None
+    preferred_learning_window: Optional[str] = None
+    quiet_hours_start: Optional[int] = Field(default=None, ge=0, le=23)
+    quiet_hours_end: Optional[int] = Field(default=None, ge=0, le=23)
+    timezone_offset_minutes: Optional[int] = Field(default=None, ge=-720, le=840)
+    revision_cadence_days: Optional[int] = Field(default=None, ge=1, le=30)
+    allow_voice_checkins: Optional[bool] = None
+
+
+@router.get("/preferences")
+async def get_tutor_preferences(
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return authenticated student's learning and proactive companion preferences."""
+    from backend.app.services.proactive_companion_engine import get_student_proactive_preferences
+
+    return await get_student_proactive_preferences(
+        db,
+        student_id=current_student.id,
+        fallback_language=current_student.preferred_language or "te-IN",
+    )
+
+
+@router.put("/preferences")
+async def update_tutor_preferences(
+    req: ProactivePreferencesUpdateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Update authenticated student's learning and proactive companion preferences."""
+    from backend.app.services.proactive_companion_engine import update_student_proactive_preferences
+
+    updates = req.model_dump(exclude_unset=True)
+    try:
+        updated = await update_student_proactive_preferences(
+            db,
+            student_id=current_student.id,
+            updates=updates,
+            fallback_language=current_student.preferred_language or "te-IN",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve))
+    await db.commit()
+    return updated
+
+
 @router.get("/companion-brief")
 async def get_tutor_companion_brief(
+    request: Request,
     active_topic_id: Optional[str] = None,
     current_student: Student = Depends(get_current_student),
     db: AsyncSession = Depends(get_db),
@@ -455,6 +544,7 @@ async def get_tutor_companion_brief(
         session=db,
         student=current_student,
         active_topic_id=safe_topic_id,
+        telemetry_sink=getattr(getattr(request, "app", None), "telemetry_sink", None),
     )
     await db.commit()
     return brief
@@ -836,6 +926,15 @@ async def execute_tutor_turn(
     req_trace_id = getattr(getattr(request, "state", None), "trace_id", None) or (
         trace_ctx.trace_id if trace_ctx is not None else None
     )
+    from backend.app.services.proactive_companion_engine import (
+        build_compact_turn_proactive_context,
+    )
+
+    proactive_turn_ctx = await build_compact_turn_proactive_context(
+        db,
+        student_id=current_student.id,
+        fallback_language=learner_prefs.get("preferred_language") or current_student.preferred_language,
+    )
     initial_state: AgentState = {
         "student_id": current_student.id,
         "conversation_id": session.id,
@@ -851,6 +950,7 @@ async def execute_tutor_turn(
         },
         "learning_preferences": learner_prefs,
         "student_preferences": learner_prefs,
+        "proactive_context": proactive_turn_ctx,
         "active_misconceptions": active_misconceptions,
         "is_revision_due": is_rev_due,
         "curriculum_context": {

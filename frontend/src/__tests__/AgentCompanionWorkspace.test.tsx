@@ -577,4 +577,150 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       (window as any).FileReader = origFR;
     }
   });
+
+  it('supports Phase N quiet-period suppression, defer tomorrow, and inline guidance preference updates', async () => {
+    const token = makeValidJwt('std_phase_n_ui');
+    localStorage.setItem('tutor_access_token', token);
+    localStorage.setItem('tutor_csrf_token', 'csrf_n_ui');
+    localStorage.setItem(
+      'tutor_student_profile',
+      JSON.stringify({
+        id: 'std_phase_n_ui',
+        nickname: 'Ananya',
+        educationLevel: 'school',
+        gradeOrYear: 10,
+        preferredLanguage: 'en-IN',
+      })
+    );
+
+    vi.spyOn(api, 'getTutorCompanionBrief')
+      .mockResolvedValueOnce({
+        student_id: 'std_phase_n_ui',
+        student_nickname: 'Ananya',
+        preferred_language: 'en-IN',
+        greeting: 'Hi Ananya! Ready for Quadratic Equations.',
+        proactive_action: {
+          action_type: 'weak_topic_practice',
+          topic_id: 'top_math_10_quad',
+          topic_title: 'Quadratic Equations',
+          recommended_difficulty: 'easy',
+        },
+        proactive_decision: {
+          decision_mode: 'suggest',
+          should_surface: true,
+          primary_opportunity: {
+            opportunity_type: 'weak_concept',
+            topic_id: 'top_math_10_quad',
+            topic_title: 'Quadratic Equations',
+            priority_score: 86,
+            confidence: 0.8,
+            recommended_action: 'targeted_practice',
+            recommended_agent: 'TeachingAgent',
+            lifecycle_status: 'surfacing',
+            why_recommended: 'Evidence from 3 evaluated attempts shows Quadratic Equations needs reinforcement.',
+          },
+        },
+        proactive_preferences: {
+          proactive_opt_in: true,
+          proactive_frequency: 'balanced',
+          preferred_interaction_mode: 'mixed',
+          preferred_learning_window: 'anytime',
+          quiet_hours_start: null,
+          quiet_hours_end: null,
+        },
+        proactive_tasks: [
+          {
+            task_id: 'task_n_1',
+            task_type: 'revisit_weak_concept',
+            status: 'pending',
+            topic_id: 'top_math_10_quad',
+            title: 'Strengthen Quadratic Equations',
+            reason: '3 recent attempts below target',
+          },
+        ],
+        suggested_prompts: [],
+      })
+      .mockResolvedValueOnce({
+        student_id: 'std_phase_n_ui',
+        student_nickname: 'Ananya',
+        preferred_language: 'en-IN',
+        greeting: "Hi Ananya! Quiet hours are active, so I won't interrupt.",
+        proactive_action: { action_type: 'wait' },
+        proactive_decision: {
+          decision_mode: 'wait',
+          should_surface: false,
+          suppression_reason: 'quiet_period',
+          in_quiet_period: true,
+        },
+        proactive_preferences: {
+          proactive_opt_in: false,
+          proactive_frequency: 'low',
+          preferred_interaction_mode: 'voice',
+          preferred_learning_window: 'anytime',
+          quiet_hours_start: 22,
+          quiet_hours_end: 7,
+        },
+        proactive_tasks: [],
+        suggested_prompts: [],
+      });
+
+    const snoozeSpy = vi.spyOn(api, 'snoozeLearningTask').mockResolvedValueOnce({
+      status: 'snoozed',
+      task: {
+        task_id: 'task_n_1',
+        task_type: 'revisit_weak_concept',
+        status: 'scheduled',
+        title: 'Strengthen Quadratic Equations',
+        reason: '3 recent attempts below target',
+      },
+    });
+    const prefSpy = vi.spyOn(api, 'updateTutorPreferences').mockResolvedValueOnce({
+      proactive_opt_in: false,
+      proactive_frequency: 'low',
+      preferred_interaction_mode: 'voice',
+      preferred_learning_window: 'anytime',
+      quiet_hours_start: 22,
+      quiet_hours_end: 7,
+    });
+
+    render(<VoicePipelineApp />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('proactive-why-recommended')).toHaveTextContent(
+        'Quadratic Equations needs reinforcement'
+      );
+      expect(screen.getByTestId('task-defer-tomorrow-btn-task_n_1')).toBeInTheDocument();
+    });
+
+    // Defer until tomorrow (1440 minutes)
+    fireEvent.click(screen.getByTestId('task-defer-tomorrow-btn-task_n_1'));
+    await waitFor(() => {
+      expect(snoozeSpy).toHaveBeenCalledWith('task_n_1', 1440, expect.objectContaining({ token }));
+      expect(screen.queryByTestId('proactive-task-task_n_1')).not.toBeInTheDocument();
+    });
+
+    // Open Guidance settings drawer, switch to voice + low + night quiet hours + opt-out, save
+    fireEvent.click(screen.getByTestId('toggle-companion-prefs-btn'));
+    expect(screen.getByTestId('companion-prefs-panel')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId('pref-proactive-opt-in'));
+    fireEvent.change(screen.getByTestId('pref-proactive-frequency'), { target: { value: 'low' } });
+    fireEvent.change(screen.getByTestId('pref-interaction-mode'), { target: { value: 'voice' } });
+    fireEvent.change(screen.getByTestId('pref-quiet-hours'), { target: { value: 'night' } });
+    fireEvent.click(screen.getByTestId('save-companion-prefs-btn'));
+
+    await waitFor(() => {
+      expect(prefSpy).toHaveBeenCalledWith(
+        {
+          proactive_opt_in: false,
+          proactive_frequency: 'low',
+          preferred_interaction_mode: 'voice',
+          quiet_hours_start: 22,
+          quiet_hours_end: 7,
+        },
+        expect.objectContaining({ token })
+      );
+      expect(screen.getByTestId('proactive-wait-pill')).toHaveTextContent('Quiet Hours');
+    });
+  });
 });

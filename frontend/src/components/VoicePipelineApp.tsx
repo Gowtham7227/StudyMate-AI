@@ -19,6 +19,7 @@ import {
   startLearningTask,
   snoozeLearningTask,
   dismissLearningTask,
+  updateTutorPreferences,
   registerStudent,
   logoutStudent,
   refreshTokens,
@@ -28,6 +29,7 @@ import {
   CompanionBriefResponse,
   CompanionSuggestedAction,
   ProactiveLearningTask,
+  UpdateProactivePreferencesRequest,
   StudentAuthContext,
   TutorTurnRequest,
   TutorTurnResponse,
@@ -102,6 +104,7 @@ export const VoicePipelineApp: React.FC = () => {
   const [liveVoiceMode, setLiveVoiceMode] = useState<boolean>(false);
   const [confirmingGoal, setConfirmingGoal] = useState<boolean>(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+  const [savingPrefs, setSavingPrefs] = useState<boolean>(false);
   const [isTeluguUi, setIsTeluguUi] = useState<boolean>(() =>
     Boolean(student.preferredLanguage && student.preferredLanguage.toLowerCase().startsWith('te'))
   );
@@ -425,12 +428,12 @@ export const VoicePipelineApp: React.FC = () => {
     }
   };
 
-  const handleSnoozeTask = async (taskId: string) => {
+  const handleSnoozeTask = async (taskId: string, minutes = 60) => {
     if (busyTaskId || !isAuthenticated) return;
     setBusyTaskId(taskId);
     setPipelineError(null);
     try {
-      await snoozeLearningTask(taskId, 60, { token: authToken, csrfToken });
+      await snoozeLearningTask(taskId, minutes, { token: authToken, csrfToken });
       setCompanionBrief((prev) =>
         prev
           ? {
@@ -443,6 +446,27 @@ export const VoicePipelineApp: React.FC = () => {
       setPipelineError(err.message || 'Unable to snooze learning task.');
     } finally {
       setBusyTaskId(null);
+    }
+  };
+
+  const handleUpdateProactivePreferences = async (updates: UpdateProactivePreferencesRequest) => {
+    if (savingPrefs || !isAuthenticated) return;
+    setSavingPrefs(true);
+    setPipelineError(null);
+    try {
+      const updated = await updateTutorPreferences(updates, { token: authToken, csrfToken });
+      const refreshed = await getTutorCompanionBrief(
+        { token: authToken, csrfToken },
+        activeTopicId || undefined
+      );
+      setCompanionBrief({
+        ...refreshed,
+        proactive_preferences: updated,
+      });
+    } catch (err: any) {
+      setPipelineError(err.message || 'Unable to save companion guidance preferences.');
+    } finally {
+      setSavingPrefs(false);
     }
   };
 
@@ -739,6 +763,8 @@ export const VoicePipelineApp: React.FC = () => {
             onStartTask={handleStartTask}
             onSnoozeTask={handleSnoozeTask}
             onDismissTask={handleDismissTask}
+            onUpdatePreferences={handleUpdateProactivePreferences}
+            isSavingPrefs={savingPrefs}
             busyTaskId={busyTaskId}
           />
 

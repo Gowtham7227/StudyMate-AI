@@ -1,10 +1,12 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   CompanionBriefResponse,
   CompanionSuggestedAction,
   CompanionTurnContext,
+  ProactiveCompanionPreferences,
   ProactiveLearningTask,
   TutorTurnResponse,
+  UpdateProactivePreferencesRequest,
 } from '../services/api';
 
 export interface CompanionConversationMessage {
@@ -26,8 +28,10 @@ interface ProactiveTutorHeroProps {
   onConfirmGoal?: (planId: string) => void;
   isConfirmingGoal?: boolean;
   onStartTask?: (task: ProactiveLearningTask) => void;
-  onSnoozeTask?: (taskId: string) => void;
+  onSnoozeTask?: (taskId: string, minutes?: number) => void;
   onDismissTask?: (taskId: string) => void;
+  onUpdatePreferences?: (updates: UpdateProactivePreferencesRequest) => Promise<void>;
+  isSavingPrefs?: boolean;
   busyTaskId?: string | null;
 }
 
@@ -43,8 +47,47 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
   onStartTask,
   onSnoozeTask,
   onDismissTask,
+  onUpdatePreferences,
+  isSavingPrefs = false,
   busyTaskId = null,
 }) => {
+  const [prefsOpen, setPrefsOpen] = useState(false);
+  const currentPrefs: ProactiveCompanionPreferences | null | undefined = brief?.proactive_preferences;
+  const [optIn, setOptIn] = useState<boolean>(currentPrefs?.proactive_opt_in ?? true);
+  const [frequency, setFrequency] = useState<'low' | 'balanced' | 'high'>(
+    currentPrefs?.proactive_frequency || 'balanced'
+  );
+  const [interactionMode, setInteractionMode] = useState<'voice' | 'text' | 'mixed'>(
+    currentPrefs?.preferred_interaction_mode || 'mixed'
+  );
+  const [quietPreset, setQuietPreset] = useState<string>('off');
+
+  useEffect(() => {
+    if (!currentPrefs) return;
+    setOptIn(currentPrefs.proactive_opt_in ?? true);
+    setFrequency(currentPrefs.proactive_frequency || 'balanced');
+    setInteractionMode(currentPrefs.preferred_interaction_mode || 'mixed');
+    if (currentPrefs.quiet_hours_start === 22 && currentPrefs.quiet_hours_end === 7) {
+      setQuietPreset('night');
+    } else if (currentPrefs.quiet_hours_start === 13 && currentPrefs.quiet_hours_end === 15) {
+      setQuietPreset('afternoon');
+    } else if (
+      currentPrefs.quiet_hours_start !== null &&
+      currentPrefs.quiet_hours_start !== undefined &&
+      currentPrefs.quiet_hours_end !== null &&
+      currentPrefs.quiet_hours_end !== undefined
+    ) {
+      setQuietPreset('custom');
+    } else {
+      setQuietPreset('off');
+    }
+  }, [
+    currentPrefs?.proactive_opt_in,
+    currentPrefs?.proactive_frequency,
+    currentPrefs?.preferred_interaction_mode,
+    currentPrefs?.quiet_hours_start,
+    currentPrefs?.quiet_hours_end,
+  ]);
   const fallbackGreeting = isTeluguUi
     ? `నమస్కారం ${studentName}! నేను మీ వ్యక్తిగత AI గురువును. మైక్‌తో మాట్లాడండి, ప్రశ్న టైప్ చేయండి లేదా పాఠ్యపుస్తకం ఫోటో అప్‌లోడ్ చేయండి.`
     : `Hi ${studentName}, I'm your personal AI tutor. Speak naturally, ask by text, or snap a textbook photo to explore together.`;
@@ -103,6 +146,34 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
                 {isTeluguUi ? '⏳ పెండింగ్ క్విజ్ ఉంది' : '⏳ Unfinished Quiz Ready'}
               </span>
             )}
+            {brief?.proactive_decision?.decision_mode === 'wait' && (
+              <span className="companion-quiet-pill" data-testid="proactive-wait-pill">
+                {brief.proactive_decision.suppression_reason === 'quiet_period'
+                  ? isTeluguUi
+                    ? '🌙 ప్రశాంత సమయం'
+                    : '🌙 Quiet Hours'
+                  : isTeluguUi
+                  ? '⏳ విరామం'
+                  : '⏳ Paused'}
+              </span>
+            )}
+            {brief?.proactive_decision?.decision_mode === 'no_action' &&
+              brief.proactive_decision.suppression_reason === 'opted_out' && (
+                <span className="companion-quiet-pill" data-testid="proactive-optout-pill">
+                  {isTeluguUi ? '🔕 ప్రోయాక్టివ్ ఆఫ్' : '🔕 Proactive Paused'}
+                </span>
+              )}
+            {isAuthenticated && onUpdatePreferences && (
+              <button
+                type="button"
+                className="companion-prefs-toggle-btn"
+                data-testid="toggle-companion-prefs-btn"
+                aria-expanded={prefsOpen}
+                onClick={() => setPrefsOpen((prev) => !prev)}
+              >
+                {isTeluguUi ? '⚙️ అమరికలు' : '⚙️ Guidance'}
+              </button>
+            )}
             {!isAuthenticated && (
               <span className="companion-demo-pill">
                 {isTeluguUi ? 'డెమో మోడ్' : 'Guest / Demo Mode'}
@@ -110,6 +181,104 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
             )}
           </div>
           <p className="companion-greeting-text">{greetingText}</p>
+          {brief?.proactive_decision?.should_surface &&
+            brief.proactive_decision.primary_opportunity?.why_recommended && (
+              <div className="companion-why-badge" data-testid="proactive-why-recommended">
+                <span>
+                  💡 <strong>{isTeluguUi ? 'సూచన కారణం:' : 'Why this focus:'}</strong>{' '}
+                  {brief.proactive_decision.primary_opportunity.why_recommended}
+                </span>
+              </div>
+            )}
+          {prefsOpen && isAuthenticated && onUpdatePreferences && (
+            <div className="companion-prefs-panel" data-testid="companion-prefs-panel">
+              <div className="companion-prefs-grid">
+                <label className="companion-pref-field">
+                  <input
+                    type="checkbox"
+                    data-testid="pref-proactive-opt-in"
+                    checked={optIn}
+                    onChange={(e) => setOptIn(e.target.checked)}
+                  />
+                  <span>{isTeluguUi ? 'ప్రోయాక్టివ్ సూచనలు' : 'Proactive guidance'}</span>
+                </label>
+                <label className="companion-pref-field">
+                  <span>{isTeluguUi ? 'సూచనల తరచుదనం:' : 'Frequency:'}</span>
+                  <select
+                    data-testid="pref-proactive-frequency"
+                    value={frequency}
+                    onChange={(e) => setFrequency(e.target.value as 'low' | 'balanced' | 'high')}
+                  >
+                    <option value="low">{isTeluguUi ? 'తక్కువ' : 'Low'}</option>
+                    <option value="balanced">{isTeluguUi ? 'సమతుల్య' : 'Balanced'}</option>
+                    <option value="high">{isTeluguUi ? 'చురుకుగా' : 'Frequent'}</option>
+                  </select>
+                </label>
+                <label className="companion-pref-field">
+                  <span>{isTeluguUi ? 'మాధ్యమం:' : 'Mode:'}</span>
+                  <select
+                    data-testid="pref-interaction-mode"
+                    value={interactionMode}
+                    onChange={(e) => setInteractionMode(e.target.value as 'voice' | 'text' | 'mixed')}
+                  >
+                    <option value="mixed">{isTeluguUi ? 'వాయిస్ & టెక్స్ట్' : 'Voice & Text'}</option>
+                    <option value="voice">{isTeluguUi ? 'వాయిస్ ప్రధానం' : 'Voice first'}</option>
+                    <option value="text">{isTeluguUi ? 'టెక్స్ట్ ప్రధానం' : 'Text first'}</option>
+                  </select>
+                </label>
+                <label className="companion-pref-field">
+                  <span>{isTeluguUi ? 'ప్రశాంత సమయం:' : 'Quiet hours:'}</span>
+                  <select
+                    data-testid="pref-quiet-hours"
+                    value={quietPreset}
+                    onChange={(e) => setQuietPreset(e.target.value)}
+                  >
+                    <option value="off">{isTeluguUi ? 'లేవు' : 'Off'}</option>
+                    <option value="night">{isTeluguUi ? 'రాత్రి (22:00-07:00)' : 'Night (22:00-07:00)'}</option>
+                    <option value="afternoon">{isTeluguUi ? 'మధ్యాహ్నం (13:00-15:00)' : 'Afternoon (13:00-15:00)'}</option>
+                    {quietPreset === 'custom' && (
+                      <option value="custom">{isTeluguUi ? 'కస్టమ్' : 'Custom kept'}</option>
+                    )}
+                  </select>
+                </label>
+              </div>
+              <div className="companion-prefs-actions">
+                <button
+                  type="button"
+                  className="companion-task-start-btn"
+                  data-testid="save-companion-prefs-btn"
+                  disabled={isSavingPrefs}
+                  onClick={async () => {
+                    const payload: UpdateProactivePreferencesRequest = {
+                      proactive_opt_in: optIn,
+                      proactive_frequency: frequency,
+                      preferred_interaction_mode: interactionMode,
+                    };
+                    if (quietPreset === 'off') {
+                      payload.quiet_hours_start = null;
+                      payload.quiet_hours_end = null;
+                    } else if (quietPreset === 'night') {
+                      payload.quiet_hours_start = 22;
+                      payload.quiet_hours_end = 7;
+                    } else if (quietPreset === 'afternoon') {
+                      payload.quiet_hours_start = 13;
+                      payload.quiet_hours_end = 15;
+                    }
+                    await onUpdatePreferences(payload);
+                    setPrefsOpen(false);
+                  }}
+                >
+                  {isSavingPrefs
+                    ? isTeluguUi
+                      ? 'సేవ్ చేస్తోంది...'
+                      : 'Saving...'
+                    : isTeluguUi
+                    ? '✓ సేవ్ చేయండి'
+                    : '✓ Save Preferences'}
+                </button>
+              </div>
+            </div>
+          )}
           {brief?.learning_objective?.next_action_label && (
             <div className="companion-objective-line" data-testid="companion-learning-objective">
               <span>
@@ -265,9 +434,20 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
                       className="companion-task-sec-btn"
                       data-testid={`task-snooze-btn-${task.task_id}`}
                       disabled={isBusy}
-                      onClick={() => onSnoozeTask(task.task_id)}
+                      onClick={() => onSnoozeTask(task.task_id, 60)}
                     >
                       {isTeluguUi ? 'తర్వాత (1గం)' : 'Snooze 1h'}
+                    </button>
+                  )}
+                  {onSnoozeTask && (
+                    <button
+                      type="button"
+                      className="companion-task-sec-btn"
+                      data-testid={`task-defer-tomorrow-btn-${task.task_id}`}
+                      disabled={isBusy}
+                      onClick={() => onSnoozeTask(task.task_id, 1440)}
+                    >
+                      {isTeluguUi ? 'రేపు' : 'Tomorrow'}
                     </button>
                   )}
                   {onDismissTask && (

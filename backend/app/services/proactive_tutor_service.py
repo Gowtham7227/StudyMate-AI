@@ -34,6 +34,7 @@ async def build_companion_brief(
     student: Student,
     active_topic_id: Optional[str] = None,
     now: Optional[datetime] = None,
+    telemetry_sink: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Build a strictly student-isolated, zero-LLM proactive greeting and next-step
@@ -41,10 +42,23 @@ async def build_companion_brief(
     """
     ref_now = now or datetime.now(timezone.utc)
     lang_pref = student.preferred_language or "te-IN"
-    prefs = await LearnerMemoryService.get_learner_preferences(
-        db=session,
+    from backend.app.services.proactive_companion_engine import (
+        decide_proactive_intervention,
+        detect_proactive_opportunities,
+        get_proactive_feedback_summary,
+        get_student_proactive_preferences,
+        record_proactive_decision_telemetry,
+    )
+
+    prefs = await get_student_proactive_preferences(
+        session,
         student_id=student.id,
-        default_language=lang_pref,
+        fallback_language=lang_pref,
+        now=ref_now,
+    )
+    feedback_summary = await get_proactive_feedback_summary(
+        session,
+        student_id=student.id,
     )
     eff_lang = prefs.get("preferred_language") or lang_pref
     te = _is_telugu(eff_lang)
@@ -249,7 +263,7 @@ async def build_companion_brief(
         }
     )
 
-    proactive_tasks: List[Dict[str, Any]] = []
+    synced_tasks: List[Dict[str, Any]] = []
     try:
         from backend.app.services.learning_runtime_service import (
             LearningRuntimeService,
@@ -263,11 +277,11 @@ async def build_companion_brief(
             goal_summary=goal_summary,
             now=ref_now,
         )
-        proactive_tasks = [
+        synced_tasks = [
             serialize_task_for_student(t, language=eff_lang) for t in synced[:4]
         ]
     except Exception:
-        proactive_tasks = []
+        synced_tasks = []
 
     continuity_summary: Optional[Dict[str, Any]] = None
     try:
@@ -324,6 +338,7 @@ async def build_companion_brief(
     except Exception:
         learning_objective = None
 
+    raw_outcome_report: Optional[Dict[str, Any]] = None
     outcome_summary: Optional[Dict[str, Any]] = None
     try:
         from backend.app.services.learning_outcome_service import LearningOutcomeService
@@ -335,6 +350,7 @@ async def build_companion_brief(
             language=eff_lang,
             now=ref_now,
         )
+        raw_outcome_report = out_report
         out_totals = out_report.get("totals") or {}
         outcome_summary = {
             "demonstrated_count": int(out_totals.get("demonstrated_count") or 0),
@@ -345,8 +361,10 @@ async def build_companion_brief(
             "summary_text": out_report.get("student_summary"),
         }
     except Exception:
+        raw_outcome_report = None
         outcome_summary = None
 
+    raw_exam_readiness: Optional[Dict[str, Any]] = None
     exam_readiness_summary: Optional[Dict[str, Any]] = None
     active_mock_exam: Optional[Dict[str, Any]] = None
     try:
@@ -362,6 +380,7 @@ async def build_companion_brief(
             language=eff_lang,
             now=ref_now,
         )
+        raw_exam_readiness = rd
         rd_counts = rd.get("counts") or {}
         exam_readiness_summary = {
             "readiness_band": rd.get("readiness_band"),
@@ -371,12 +390,75 @@ async def build_companion_brief(
             "summary_text": rd.get("student_summary"),
         }
     except Exception:
+        raw_exam_readiness = None
         exam_readiness_summary = None
         active_mock_exam = None
 
+    opportunities = detect_proactive_opportunities(
+        student_id=student.id,
+        knowledge_profile=kp,
+        goal_summary=goal_summary,
+        pending_activity=pending_activity,
+        active_mock_exam=active_mock_exam,
+        open_tasks=synced_tasks,
+        exam_readiness=raw_exam_readiness,
+        continuity_summary=continuity_summary,
+        outcome_report=raw_outcome_report,
+        feedback_summary=feedback_summary,
+        now=ref_now,
+    )
+    proactive_decision = await decide_proactive_intervention(
+        session,
+        student_id=student.id,
+        opportunities=opportunities,
+        preferences=prefs,
+        in_active_turn=False,
+        language=eff_lang,
+        now=ref_now,
+    )
+    record_proactive_decision_telemetry(
+        telemetry_sink,
+        student_id=student.id,
+        decision=proactive_decision,
+    )
+
+    if proactive_decision["should_surface"]:
+        max_tasks = int(proactive_decision.get("max_tasks_to_surface") or 2)
+        proactive_tasks = synced_tasks[:max_tasks]
+        prim = proactive_decision.get("primary_opportunity") or {}
+        if prim.get("topic_id"):
+            target_topic_id = prim["topic_id"]
+        if prim.get("topic_title"):
+            target_topic_title = prim["topic_title"]
+        if prefs.get("preferred_interaction_mode") == "voice" and not pending_activity:
+            greeting = (
+                f"నమస్కారం {nickname}! మైక్ నొక్కి మాట్లాడండి — {prim.get('why_recommended') or ''}"
+                if te
+                else f"Hi {nickname}! Tap the mic whenever you're ready — {prim.get('why_recommended') or ''}"
+            ).strip()
+    else:
+        proactive_tasks = []
+        supp = proactive_decision.get("suppression_reason")
+        if supp == "opted_out":
+            action_type = "no_action"
+            greeting = (
+                f"నమస్కారం {nickname}! మీరు ఏదైనా అంశం అడగాలనుకుంటే చెప్పండి లేదా టైప్ చేయండి."
+                if te
+                else f"Hi {nickname}! Proactive reminders are paused—ask or speak whenever you'd like to learn."
+            )
+        elif supp == "quiet_period":
+            action_type = "wait"
+            greeting = (
+                f"నమస్కారం {nickname}! ప్రస్తుతం ప్రశాంత సమయం (Quiet hours) ఉంది. మీరు అడిగినప్పుడు నేను సహాయం చేస్తాను."
+                if te
+                else f"Hi {nickname}! Quiet hours are active, so I won't interrupt. Ask whenever you're ready."
+            )
+        elif supp == "cooldown_respected":
+            action_type = "wait"
+
     return {
         "student_id": student.id,
-        "student_nickname": student.nickname,
+        "student_nickname": nickname,
         "preferred_language": eff_lang,
         "greeting": greeting,
         "proactive_action": {
@@ -384,13 +466,34 @@ async def build_companion_brief(
             "topic_id": target_topic_id,
             "topic_title": target_topic_title,
             "recommended_difficulty": rec.difficulty if rec else "easy",
-            "reason": rec.student_explanation if rec else None,
+            "reason": (
+                (proactive_decision.get("primary_opportunity") or {}).get("why_recommended")
+                if proactive_decision.get("should_surface") and proactive_decision.get("primary_opportunity")
+                else (rec.student_explanation if rec else None)
+            ),
         },
         "pending_activity": pending_activity,
         "adaptive_recommendation": safe_rec,
         "next_milestone": next_milestone,
         "active_goal": goal_summary,
         "proactive_tasks": proactive_tasks,
+        "proactive_decision": proactive_decision,
+        "proactive_preferences": {
+            "proactive_opt_in": bool(prefs.get("proactive_opt_in", True)),
+            "proactive_frequency": prefs.get("proactive_frequency", "balanced"),
+            "preferred_interaction_mode": prefs.get("preferred_interaction_mode", "mixed"),
+            "preferred_learning_window": prefs.get("preferred_learning_window", "anytime"),
+            "quiet_hours_start": prefs.get("quiet_hours_start"),
+            "quiet_hours_end": prefs.get("quiet_hours_end"),
+            "timezone_offset_minutes": prefs.get("timezone_offset_minutes", 330),
+            "revision_cadence_days": prefs.get("revision_cadence_days"),
+            "allow_voice_checkins": bool(prefs.get("allow_voice_checkins", True)),
+            "in_quiet_period": bool(prefs.get("in_quiet_period", False)),
+            "preferred_language": eff_lang,
+            "explanation_depth": prefs.get("explanation_depth", "standard"),
+            "learning_style": prefs.get("learning_style", "concept_first"),
+            "revision_style": prefs.get("revision_style", "spaced_quiz"),
+        },
         "continuity_summary": continuity_summary,
         "learning_objective": learning_objective,
         "outcome_summary": outcome_summary,
@@ -580,6 +683,12 @@ def build_turn_companion_context(
             "first_error_step": raw_mm.get("first_error_step"),
             "omitted_steps": raw_mm.get("omitted_steps") or [],
         }
+
+    p_ctx = result_state.get("proactive_context")
+    if isinstance(p_ctx, dict) and (p_ctx.get("proactive_opt_in") is False or p_ctx.get("in_quiet_period")):
+        if ui_mode not in ("quiz", "evaluation", "remediation"):
+            proactive_followup = None
+            suggested_actions = []
 
     return {
         "ui_mode": ui_mode,

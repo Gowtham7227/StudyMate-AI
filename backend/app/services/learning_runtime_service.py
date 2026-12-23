@@ -1241,9 +1241,22 @@ class LearningRuntimeWorker:
                 metrics["claimed"] += 1
                 task_t0 = time.perf_counter()
                 try:
-                    # Respect student quiet-hours preference when configured
+                    # Respect student quiet-hours & opt-out preferences (task metadata + persisted companion preferences)
                     meta = _safe_json_loads(claimed.metadata_json)
-                    if _is_within_quiet_hours(meta, ref_now):
+                    quiet_blocked = _is_within_quiet_hours(meta, ref_now)
+                    if not quiet_blocked:
+                        from backend.app.services.proactive_companion_engine import (
+                            get_student_proactive_preferences,
+                        )
+
+                        s_prefs = await get_student_proactive_preferences(
+                            work_session,
+                            student_id=claimed.student_id,
+                            now=ref_now,
+                        )
+                        if not s_prefs.get("proactive_opt_in", True) or s_prefs.get("in_quiet_period"):
+                            quiet_blocked = True
+                    if quiet_blocked:
                         claimed.status = "scheduled"
                         claimed.scheduled_for = ref_now + timedelta(minutes=60)
                         claimed.claimed_by = None

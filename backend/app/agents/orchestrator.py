@@ -1156,6 +1156,23 @@ class MasterOrchestrator:
                 "workflow": state.get("workflow"),
             }
 
+        if self.db_session and student_id and state.get("proactive_context") is None:
+            try:
+                from backend.app.services.proactive_companion_engine import (
+                    build_compact_turn_proactive_context,
+                )
+
+                student_ctx_p = state.get("student_context") or {}
+                state["proactive_context"] = await build_compact_turn_proactive_context(
+                    self.db_session,
+                    student_id=student_id,
+                    fallback_language=str(
+                        student_ctx_p.get("preferred_language") or state.get("preferred_language") or "te-IN"
+                    ),
+                )
+            except Exception:
+                pass
+
         state["relevant_memory"] = retrieve_relevant_student_memory(
             knowledge_profile=state.get("knowledge_profile"),
             goal_summary=goal_summary,

@@ -53,6 +53,7 @@ class AgentState(TypedDict, total=False):
     preferred_language: Optional[str]
     learning_preferences: Optional[Dict[str, Any]]
     student_preferences: Optional[Dict[str, Any]]
+    proactive_context: Optional[Dict[str, Any]]
     active_misconceptions: Optional[List[Dict[str, Any]]]
     resolved_misconceptions: Optional[List[Dict[str, Any]]]
     is_revision_due: Optional[bool]
@@ -578,6 +579,19 @@ def format_personal_teacher_context(
             rev_titles = ", ".join(str(r.get("topic_title") or r.get("topic_id")) for r in obj["revision_queue"][:2])
             if rev_titles:
                 lines.append(f"- Priority revision queue: {rev_titles}")
+    if not lines:
+        p_ctx = state.get("proactive_context")
+        if not isinstance(p_ctx, dict):
+            return ""
+    p_ctx = state.get("proactive_context")
+    if isinstance(p_ctx, dict) and agent_role in ("teaching_agent", "student_mentor", "study_planner"):
+        pref_mode = p_ctx.get("preferred_interaction_mode")
+        if pref_mode == "voice":
+            lines.append("- Delivery preference: Keep explanations crisp and natural for spoken listening.")
+        elif pref_mode == "text":
+            lines.append("- Delivery preference: Clear scannable structure for reading.")
+        if p_ctx.get("in_quiet_period") or p_ctx.get("proactive_opt_in") is False:
+            lines.append("- Quiet boundary: Answer directly without unsolicited reminders or extra nudges.")
     if not lines:
         return ""
     return f"Personal Teacher Context ({agent_role}):\n" + "\n".join(lines) + "\n"
