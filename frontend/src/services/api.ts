@@ -1175,6 +1175,117 @@ export async function getTopicProgressDetail(
 }
 
 
+export interface BoardClassOption {
+  class_or_year: number;
+  class_label: string;
+  pathway: string;
+  pathway_label: string;
+  stream_code?: string | null;
+  subjects: string[];
+}
+
+export interface CurriculumBoardInfo {
+  board_code: string;
+  board_name: string;
+  jurisdiction: string;
+  education_level: 'school' | 'intermediate';
+  default_academic_year: string;
+  academic_years: string[];
+  mediums: string[];
+  official_url: string;
+  class_options: BoardClassOption[];
+}
+
+export interface BoardCatalogResponse {
+  current_academic_year: string;
+  boards: CurriculumBoardInfo[];
+  extensible_future_boards?: string[];
+}
+
+export interface StudentCurriculumProfileResponse {
+  student_id: string;
+  is_explicit: boolean;
+  board_code: string;
+  board_name: string;
+  academic_year: string;
+  class_or_year: number;
+  class_label: string;
+  pathway: string;
+  pathway_label: string;
+  stream_code?: string | null;
+  selected_subjects: string[];
+  available_subjects: string[];
+  medium: string;
+  official_url?: string | null;
+}
+
+export interface UpdateCurriculumProfileRequest {
+  board_code: string;
+  academic_year?: string;
+  class_or_year: number;
+  stream_code?: string | null;
+  subjects?: string[];
+  medium?: string;
+  confirm_change?: boolean;
+}
+
+export interface UpdateCurriculumProfileResponse {
+  updated: boolean;
+  requires_confirmation: boolean;
+  message?: string;
+  profile?: StudentCurriculumProfileResponse;
+  current_profile?: StudentCurriculumProfileResponse;
+  proposed_profile?: Record<string, any>;
+}
+
+export async function getSupportedBoards(): Promise<BoardCatalogResponse> {
+  const response = await fetch(`${BASE_URL}/curriculum/boards`, { method: 'GET' });
+  if (!response.ok) {
+    throw new ApiError(response.status, response.statusText);
+  }
+  return response.json();
+}
+
+export async function getMyCurriculumProfile(
+  auth?: StudentAuthContext
+): Promise<StudentCurriculumProfileResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/profile`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
+export async function updateMyCurriculumProfile(
+  payload: UpdateCurriculumProfileRequest,
+  auth?: StudentAuthContext
+): Promise<UpdateCurriculumProfileResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/curriculum/profile`, {
+    method: 'PUT',
+    auth,
+    body: JSON.stringify(payload),
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}
+
 export async function getMyCurriculum(
   auth?: StudentAuthContext
 ): Promise<MyCurriculumResponse> {

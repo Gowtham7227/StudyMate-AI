@@ -20,6 +20,7 @@ import {
   snoozeLearningTask,
   dismissLearningTask,
   updateTutorPreferences,
+  getMyCurriculumProfile,
   registerStudent,
   logoutStudent,
   refreshTokens,
@@ -29,6 +30,7 @@ import {
   CompanionBriefResponse,
   CompanionSuggestedAction,
   ProactiveLearningTask,
+  StudentCurriculumProfileResponse,
   UpdateProactivePreferencesRequest,
   StudentAuthContext,
   TutorTurnRequest,
@@ -105,6 +107,7 @@ export const VoicePipelineApp: React.FC = () => {
   const [confirmingGoal, setConfirmingGoal] = useState<boolean>(false);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [savingPrefs, setSavingPrefs] = useState<boolean>(false);
+  const [curriculumProfile, setCurriculumProfile] = useState<StudentCurriculumProfileResponse | null>(null);
   const [isTeluguUi, setIsTeluguUi] = useState<boolean>(() =>
     Boolean(student.preferredLanguage && student.preferredLanguage.toLowerCase().startsWith('te'))
   );
@@ -117,6 +120,7 @@ export const VoicePipelineApp: React.FC = () => {
   useEffect(() => {
     if (!isAuthenticated || !authToken) {
       setCompanionBrief(null);
+      setCurriculumProfile(null);
       return;
     }
     let cancelled = false;
@@ -132,6 +136,11 @@ export const VoicePipelineApp: React.FC = () => {
       .catch(() => {
         // Non-blocking: companion greeting falls back cleanly without fake metrics
       });
+    getMyCurriculumProfile({ token: authToken, csrfToken })
+      .then((prof) => {
+        if (!cancelled) setCurriculumProfile(prof);
+      })
+      .catch(() => {});
     return () => {
       cancelled = true;
     };
@@ -542,8 +551,12 @@ export const VoicePipelineApp: React.FC = () => {
                 {student.nickname}
                 {isDemoProfile && <span className="profile-tag-demo"> (Demo Profile)</span>}
               </span>
-              <span className="profile-level">
-                {student.educationLevel === 'school'
+              <span className="profile-level" data-testid="header-curriculum-label">
+                {curriculumProfile
+                  ? `${curriculumProfile.board_name} • ${curriculumProfile.pathway_label}${
+                      curriculumProfile.stream_code ? ` (${curriculumProfile.stream_code})` : ''
+                    }`
+                  : student.educationLevel === 'school'
                   ? `Class ${student.gradeOrYear}th (State / CBSE)`
                   : `Intermediate ${student.gradeOrYear}st Year (${student.groupStream || 'General'})`}
               </span>
@@ -720,6 +733,7 @@ export const VoicePipelineApp: React.FC = () => {
           auth={{ token: authToken, csrfToken }}
           activeTopicId={activeTopicId}
           onBackToTutor={() => setMainView('tutor')}
+          onProfileUpdated={(prof) => setCurriculumProfile(prof)}
           onSelectTopic={(topicId, chapterTitle, subjectName) => {
             setActiveTopicId(topicId);
             setActiveTopicTitle(chapterTitle);

@@ -196,4 +196,141 @@ describe('CurriculumNavigator Component', () => {
     fireEvent.click(screen.getByText(/← Back to Tutor/i));
     expect(mockBack).toHaveBeenCalledTimes(1);
   });
+
+  it('supports Phase P multi-board curriculum setup with confirmation gate preserving history', async () => {
+    vi.spyOn(api, 'getMyCurriculum').mockResolvedValue(MOCK_CURRICULUM);
+    vi.spyOn(api, 'getSupportedBoards').mockResolvedValue({
+      current_academic_year: '2026-2027',
+      boards: [
+        {
+          board_code: 'ap_ssc',
+          board_name: 'Andhra Pradesh SSC / SCERT',
+          jurisdiction: 'Andhra Pradesh',
+          education_level: 'school',
+          default_academic_year: '2026-2027',
+          academic_years: ['2026-2027', '2024-2025'],
+          mediums: ['te-IN', 'en-IN'],
+          official_url: 'https://cse.ap.gov.in/textBooksDownloadingPageTEBilingual',
+          class_options: [
+            {
+              class_or_year: 10,
+              class_label: 'Class 10',
+              pathway: 'ap_ssc_secondary',
+              pathway_label: 'AP SSC Secondary (Classes 9-10)',
+              stream_code: null,
+              subjects: ['Mathematics', 'Physical Science', 'Biological Science'],
+            },
+          ],
+        },
+        {
+          board_code: 'cisce',
+          board_name: 'CISCE (CISCE / ICSE / ISC)',
+          jurisdiction: 'National (India)',
+          education_level: 'school',
+          default_academic_year: '2026-2027',
+          academic_years: ['2026-2027'],
+          mediums: ['en-IN'],
+          official_url: 'https://cisce.ac/publications/',
+          class_options: [
+            {
+              class_or_year: 7,
+              class_label: 'Class 7',
+              pathway: 'cisce_preschool_8',
+              pathway_label: 'CISCE Curriculum (Pre-school–Class 8)',
+              stream_code: null,
+              subjects: ['Mathematics', 'Physics', 'Chemistry'],
+            },
+            {
+              class_or_year: 9,
+              class_label: 'Class 9',
+              pathway: 'icse',
+              pathway_label: 'ICSE Examination (Classes 9-10)',
+              stream_code: null,
+              subjects: ['Mathematics', 'Physics', 'Chemistry'],
+            },
+          ],
+        },
+      ],
+    });
+    vi.spyOn(api, 'getMyCurriculumProfile').mockResolvedValue({
+      student_id: 'std_test_curr_10',
+      is_explicit: true,
+      board_code: 'ap_ssc',
+      board_name: 'Andhra Pradesh SSC / SCERT',
+      academic_year: '2026-2027',
+      class_or_year: 10,
+      class_label: 'Class 10',
+      pathway: 'ap_ssc_secondary',
+      pathway_label: 'AP SSC Secondary (Classes 9-10)',
+      stream_code: null,
+      selected_subjects: ['Mathematics', 'Physical Science'],
+      available_subjects: ['Mathematics', 'Physical Science', 'Biological Science'],
+      medium: 'en-IN',
+    });
+
+    const updateSpy = vi
+      .spyOn(api, 'updateMyCurriculumProfile')
+      .mockResolvedValueOnce({
+        updated: false,
+        requires_confirmation: true,
+        message: 'Confirm board switch? Historical progress remains preserved.',
+      })
+      .mockResolvedValueOnce({
+        updated: true,
+        requires_confirmation: false,
+        profile: {
+          student_id: 'std_test_curr_10',
+          is_explicit: true,
+          board_code: 'cisce',
+          board_name: 'CISCE (CISCE / ICSE / ISC)',
+          academic_year: '2026-2027',
+          class_or_year: 9,
+          class_label: 'Class 9',
+          pathway: 'icse',
+          pathway_label: 'ICSE Examination (Classes 9-10)',
+          stream_code: null,
+          selected_subjects: ['Mathematics', 'Physics'],
+          available_subjects: ['Mathematics', 'Physics', 'Chemistry'],
+          medium: 'en-IN',
+        },
+      });
+
+    const onProfileUpdated = vi.fn();
+    render(
+      <CurriculumNavigator
+        auth={{ token: 'tok_p', csrfToken: 'csrf_p' }}
+        onSelectTopic={vi.fn()}
+        onProfileUpdated={onProfileUpdated}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByTestId('enrolled-board-summary')).toHaveTextContent('Andhra Pradesh SSC / SCERT');
+      expect(screen.getByTestId('toggle-curriculum-setup-btn')).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByTestId('toggle-curriculum-setup-btn'));
+    expect(screen.getByTestId('curriculum-setup-bar')).toBeInTheDocument();
+
+    fireEvent.change(screen.getByTestId('setup-board-select'), { target: { value: 'cisce' } });
+    fireEvent.change(screen.getByTestId('setup-class-select'), { target: { value: '9' } });
+    fireEvent.click(screen.getByTestId('save-curriculum-profile-btn'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('curriculum-change-confirm')).toBeInTheDocument();
+    });
+    expect(updateSpy).toHaveBeenCalledWith(
+      expect.objectContaining({ board_code: 'cisce', class_or_year: 9, confirm_change: false }),
+      expect.objectContaining({ token: 'tok_p' })
+    );
+
+    fireEvent.click(screen.getByTestId('confirm-curriculum-switch-btn'));
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ board_code: 'cisce', class_or_year: 9, confirm_change: true }),
+        expect.objectContaining({ token: 'tok_p' })
+      );
+      expect(onProfileUpdated).toHaveBeenCalled();
+    });
+  });
 });

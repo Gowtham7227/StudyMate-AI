@@ -55,6 +55,7 @@ def test_revision_chain_validation_rejects_corrupted_graphs():
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
 
     # Checksum stability across repeated property evaluations
@@ -179,6 +180,7 @@ async def test_concurrent_migration_runner_prevents_duplicates(tmp_path):
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
 
     applied, pending = await check_migration_status(target_engine=eng)
@@ -187,6 +189,7 @@ async def test_concurrent_migration_runner_prevents_duplicates(tmp_path):
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
     assert pending == []
 
@@ -286,6 +289,7 @@ async def test_existing_compatible_database_without_history_upgrades_safely(tmp_
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
 
     async with eng.connect() as conn:

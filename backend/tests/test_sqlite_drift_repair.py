@@ -189,6 +189,7 @@ async def test_correct_schema_is_noop_and_passes_migrations(tmp_path):
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
     await eng.dispose()
 
@@ -252,6 +253,7 @@ async def test_missing_fk_drift_repaired_preserving_data_constraints_and_indexes
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
     await eng_post.dispose()
 
@@ -347,6 +349,7 @@ async def test_duplicate_repair_and_duplicate_migration_execution_are_idempotent
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
     assert run2 == []
     await eng.dispose()

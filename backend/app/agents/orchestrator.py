@@ -25,6 +25,9 @@ from backend.app.services.autonomous_goal_service import (
     retrieve_relevant_student_memory,
 )
 from backend.app.services.curriculum_resolver import CurriculumTopicResolver
+from backend.app.services.curriculum_intelligence_service import (
+    resolve_board_aware_curriculum_context,
+)
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.multimodal_service import classify_visual_request
 
@@ -742,120 +745,171 @@ class MasterOrchestrator:
             route_outcome = "routed_to_teaching"
             route_reason = f"Learning query routed to {wf}"
 
-        # 4. Ground Topic-Seeking Queries with Curriculum Intelligence Engine
+        # 4. Ground Topic-Seeking Queries with Multi-Board Curriculum Intelligence & TopicResolver
         if self.db_session and msg:
             try:
-                res = await CurriculumTopicResolver.resolve_topic(
-                    session=self.db_session,
+                from backend.app.services.curriculum_intelligence_service import parse_curriculum_query
+
+                board_res = await resolve_board_aware_curriculum_context(
+                    self.db_session,
                     query=msg,
                     student_id=state.get("student_id"),
                     student_context=state.get("student_context"),
                 )
-                if res.status == "resolved":
+                if isinstance(board_res, dict) and (board_res.get("board_name") or board_res.get("student_profile")):
+                    state["board_curriculum_context"] = board_res
+                q_hints = parse_curriculum_query(msg)
+                has_explicit_board_or_profile = bool(
+                    q_hints.get("board_hint")
+                    or q_hints.get("stream_hint")
+                    or (isinstance(board_res, dict) and (board_res.get("student_profile") or {}).get("is_explicit"))
+                )
+                if (
+                    has_explicit_board_or_profile
+                    and isinstance(board_res, dict)
+                    and board_res.get("status") == "resolved"
+                ):
+                    import json as _json
+
                     prev_topic_id = state.get("active_topic_id")
-                    state["active_topic_id"] = res.topic_id
-                    state["active_topic_name"] = res.topic_title
-                    state["curriculum_topic_id"] = res.topic_id
-                    state["curriculum_topic_title"] = res.topic_title
+                    leg_tid = board_res.get("legacy_topic_id")
+                    if leg_tid:
+                        state["active_topic_id"] = leg_tid
+                        state["curriculum_topic_id"] = leg_tid
+                    ch_title = board_res.get("chapter_title") or board_res.get("topic_title")
+                    if ch_title:
+                        state["active_topic_name"] = ch_title
+                        state["curriculum_topic_title"] = ch_title
                     state["curriculum_resolution_status"] = "resolved"
-
-                    needs_hydration = (
-                        prev_topic_id != res.topic_id
-                        or not state.get("verified_formulas_json")
-                        or not state.get("learning_objectives_json")
-                    )
-                    if needs_hydration and res.topic_id:
-                        topic_obj = await CurriculumService.get_topic_by_id(self.db_session, res.topic_id)
+                    state["curriculum_context"] = {
+                        "source_board": board_res.get("board_name"),
+                        "textbook_edition": f"Session {board_res.get('academic_year')}",
+                        "pathway": board_res.get("pathway_label"),
+                        "verification_status": board_res.get("verification_status"),
+                    }
+                    if board_res.get("verified_formulas_json"):
+                        state["verified_formulas_json"] = board_res["verified_formulas_json"]
+                    if board_res.get("learning_outcomes"):
+                        state["learning_objectives_json"] = _json.dumps(board_res["learning_outcomes"])
+                    if leg_tid and (prev_topic_id != leg_tid or not state.get("verified_formulas_json")):
+                        topic_obj = await CurriculumService.get_topic_by_id(self.db_session, leg_tid)
                         if topic_obj is not None:
-                            state["verified_formulas_json"] = topic_obj.verified_formulas_json
-                            state["learning_objectives_json"] = topic_obj.learning_objectives_json
-                            state["curriculum_context"] = {
-                                "source_board": topic_obj.source.board_or_state if topic_obj.source else None,
-                                "textbook_edition": topic_obj.source.textbook_edition if topic_obj.source else None,
-                            }
-                        elif prev_topic_id != res.topic_id:
-                            state["verified_formulas_json"] = None
-                            state["learning_objectives_json"] = None
-
-                elif res.status == "ambiguous":
-                    state["curriculum_resolution_status"] = "ambiguous"
-                    cand_text = "\n".join([f"- {c.get('topic_title')} ({c.get('chapter_title_telugu') or ''})" for c in res.candidate_topics[:4]])
-                    state["final_response"] = (
-                        f"మీరు ఏ అధ్యాయాన్ని నేర్చుకోవాలనుకుంటున్నారు? దయచేసి ఎంచుకోండి:\n"
-                        f"{cand_text}\n\n"
-                        f"(Which chapter would you like to study? Please specify:)\n{cand_text}"
-                    )
-                    state["is_terminal"] = True
-                    state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
-                    record_agent_trace(
-                        state=state,
-                        agent_name="orchestrator",
-                        outcome="ambiguous_curriculum",
-                        handoff_reason="Clarification required for ambiguous subject/topic query",
-                    )
-                    return state
-
-                elif res.status == "out_of_scope":
-                    state["curriculum_resolution_status"] = "out_of_scope"
-                    state["final_response"] = res.reason
-                    state["is_terminal"] = True
-                    state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
-                    record_agent_trace(
-                        state=state,
-                        agent_name="orchestrator",
-                        outcome="out_of_scope_curriculum",
-                        handoff_reason=res.reason,
-                    )
-                    return state
-
-                elif res.status == "not_found":
-                    state["curriculum_resolution_status"] = "not_found"
-                    pre_topic_id = state.get("active_topic_id")
-                    if pre_topic_id and await has_any_curriculum_topics(self.db_session):
-                        topic_obj, align_status = await validate_topic_alignment_or_context(
-                            self.db_session,
-                            topic_id=pre_topic_id,
-                            student_id=state.get("student_id"),
-                            student_context=state.get("student_context"),
-                        )
-                        if align_status in ("unknown_topic", "out_of_scope"):
-                            state["active_topic_id"] = None
-                            state["active_topic_name"] = None
-                            state["curriculum_topic_id"] = None
-                            state["curriculum_topic_title"] = None
-                            state["verified_formulas_json"] = None
-                            state["learning_objectives_json"] = None
-                            state["curriculum_resolution_status"] = align_status
-                            state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
-                            state["is_terminal"] = True
-                            state["final_response"] = (
-                                "క్షమించండి! ఎంచుకున్న పాఠ్యాంశం మీ తరగతి లేదా విభాగం సిలబస్‌లో లేదు.\n\n"
-                                "(The requested topic is outside your enrolled grade or stream syllabus.)"
-                            )
-                            record_agent_trace(
-                                state=state,
-                                agent_name="orchestrator",
-                                outcome=f"{align_status}_active_topic",
-                                handoff_reason=f"Explicit active_topic_id rejected ({align_status})",
-                            )
-                            return state
-                        if topic_obj is not None:
-                            if not state.get("active_topic_name"):
-                                state["active_topic_name"] = topic_obj.chapter_title
-                            state["curriculum_topic_id"] = topic_obj.id
-                            state["curriculum_topic_title"] = topic_obj.chapter_title
-                            if not state.get("verified_formulas_json"):
+                            if not state.get("verified_formulas_json") and topic_obj.verified_formulas_json:
                                 state["verified_formulas_json"] = topic_obj.verified_formulas_json
-                            if not state.get("learning_objectives_json"):
+                            if not state.get("learning_objectives_json") and topic_obj.learning_objectives_json:
                                 state["learning_objectives_json"] = topic_obj.learning_objectives_json
+                else:
+                    res = await CurriculumTopicResolver.resolve_topic(
+                        session=self.db_session,
+                        query=msg,
+                        student_id=state.get("student_id"),
+                        student_context=state.get("student_context"),
+                    )
+                    if res.status == "resolved":
+                        prev_topic_id = state.get("active_topic_id")
+                        state["active_topic_id"] = res.topic_id
+                        state["active_topic_name"] = res.topic_title
+                        state["curriculum_topic_id"] = res.topic_id
+                        state["curriculum_topic_title"] = res.topic_title
+                        state["curriculum_resolution_status"] = "resolved"
 
-                    # Preserve valid pre-selected active_topic_id when the user didn't
-                    # switch to another resolved/out-of-scope topic; otherwise never
-                    # invent ungrounded curriculum fields.
-                    if not state.get("active_topic_id"):
-                        state["active_topic_name"] = None
-                        state["verified_formulas_json"] = None
-                        state["learning_objectives_json"] = None
+                        needs_hydration = (
+                            prev_topic_id != res.topic_id
+                            or not state.get("verified_formulas_json")
+                            or not state.get("learning_objectives_json")
+                        )
+                        if needs_hydration and res.topic_id:
+                            topic_obj = await CurriculumService.get_topic_by_id(self.db_session, res.topic_id)
+                            if topic_obj is not None:
+                                state["verified_formulas_json"] = topic_obj.verified_formulas_json
+                                state["learning_objectives_json"] = topic_obj.learning_objectives_json
+                                state["curriculum_context"] = {
+                                    "source_board": topic_obj.source.board_or_state if topic_obj.source else None,
+                                    "textbook_edition": topic_obj.source.textbook_edition if topic_obj.source else None,
+                                }
+                            elif prev_topic_id != res.topic_id:
+                                state["verified_formulas_json"] = None
+                                state["learning_objectives_json"] = None
+
+                    elif res.status == "ambiguous":
+                        state["curriculum_resolution_status"] = "ambiguous"
+                        cand_text = "\n".join([f"- {c.get('topic_title')} ({c.get('chapter_title_telugu') or ''})" for c in res.candidate_topics[:4]])
+                        state["final_response"] = (
+                            f"మీరు ఏ అధ్యాయాన్ని నేర్చుకోవాలనుకుంటున్నారు? దయచేసి ఎంచుకోండి:\n"
+                            f"{cand_text}\n\n"
+                            f"(Which chapter would you like to study? Please specify:)\n{cand_text}"
+                        )
+                        state["is_terminal"] = True
+                        state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
+                        record_agent_trace(
+                            state=state,
+                            agent_name="orchestrator",
+                            outcome="ambiguous_curriculum",
+                            handoff_reason="Clarification required for ambiguous subject/topic query",
+                        )
+                        return state
+
+                    elif res.status == "out_of_scope":
+                        state["curriculum_resolution_status"] = "out_of_scope"
+                        state["final_response"] = res.reason
+                        state["is_terminal"] = True
+                        state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
+                        record_agent_trace(
+                            state=state,
+                            agent_name="orchestrator",
+                            outcome="out_of_scope_curriculum",
+                            handoff_reason=res.reason,
+                        )
+                        return state
+
+                    elif res.status == "not_found":
+                        state["curriculum_resolution_status"] = "not_found"
+                        pre_topic_id = state.get("active_topic_id")
+                        if pre_topic_id and await has_any_curriculum_topics(self.db_session):
+                            topic_obj, align_status = await validate_topic_alignment_or_context(
+                                self.db_session,
+                                topic_id=pre_topic_id,
+                                student_id=state.get("student_id"),
+                                student_context=state.get("student_context"),
+                            )
+                            if align_status in ("unknown_topic", "out_of_scope"):
+                                state["active_topic_id"] = None
+                                state["active_topic_name"] = None
+                                state["curriculum_topic_id"] = None
+                                state["curriculum_topic_title"] = None
+                                state["verified_formulas_json"] = None
+                                state["learning_objectives_json"] = None
+                                state["curriculum_resolution_status"] = align_status
+                                state["workflow"] = WorkflowType.OUT_OF_SCOPE.value
+                                state["is_terminal"] = True
+                                state["final_response"] = (
+                                    "క్షమించండి! ఎంచుకున్న పాఠ్యాంశం మీ తరగతి లేదా విభాగం సిలబస్‌లో లేదు.\n\n"
+                                    "(The requested topic is outside your enrolled grade or stream syllabus.)"
+                                )
+                                record_agent_trace(
+                                    state=state,
+                                    agent_name="orchestrator",
+                                    outcome=f"{align_status}_active_topic",
+                                    handoff_reason=f"Explicit active_topic_id rejected ({align_status})",
+                                )
+                                return state
+                            if topic_obj is not None:
+                                if not state.get("active_topic_name"):
+                                    state["active_topic_name"] = topic_obj.chapter_title
+                                state["curriculum_topic_id"] = topic_obj.id
+                                state["curriculum_topic_title"] = topic_obj.chapter_title
+                                if not state.get("verified_formulas_json"):
+                                    state["verified_formulas_json"] = topic_obj.verified_formulas_json
+                                if not state.get("learning_objectives_json"):
+                                    state["learning_objectives_json"] = topic_obj.learning_objectives_json
+
+                        # Preserve valid pre-selected active_topic_id when the user didn't
+                        # switch to another resolved/out-of-scope topic; otherwise never
+                        # invent ungrounded curriculum fields.
+                        if not state.get("active_topic_id"):
+                            state["active_topic_name"] = None
+                            state["verified_formulas_json"] = None
+                            state["learning_objectives_json"] = None
 
             except Exception as e:
                 import logging
@@ -1169,6 +1223,17 @@ class MasterOrchestrator:
                     fallback_language=str(
                         student_ctx_p.get("preferred_language") or state.get("preferred_language") or "te-IN"
                     ),
+                )
+            except Exception:
+                pass
+
+        if self.db_session and student_id and state.get("board_curriculum_context") is None:
+            try:
+                state["board_curriculum_context"] = await resolve_board_aware_curriculum_context(
+                    self.db_session,
+                    query=str(state.get("user_message") or state.get("active_topic_name") or ""),
+                    student_id=student_id,
+                    student_context=state.get("student_context"),
                 )
             except Exception:
                 pass

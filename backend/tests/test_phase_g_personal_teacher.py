@@ -519,6 +519,7 @@ async def test_migration_0004_schema_parity(tmp_path):
         "0002_portable_indexes_and_triggers",
         "0003_autonomous_learning_runtime",
         "0004_personal_teacher_memory",
+        "0005_curriculum_intelligence",
     ]
     applied, pending = await check_migration_status(target_engine=eng)
     assert pending == []

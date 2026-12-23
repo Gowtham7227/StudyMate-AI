@@ -70,6 +70,7 @@ class AgentState(TypedDict, total=False):
     curriculum_topic_title: Optional[str]
     curriculum_resolution_status: Optional[str]
     curriculum_context: Optional[Dict[str, Any]]
+    board_curriculum_context: Optional[Dict[str, Any]]
     active_topic_id: Optional[str]  # Preserved
     active_topic_name: Optional[str]  # Preserved
     verified_formulas_json: Optional[str]  # Preserved
@@ -598,35 +599,37 @@ def format_personal_teacher_context(
     max_lines: int = 4,
 ) -> str:
     """
-    Format a strictly bounded, role-specific persistent memory slice for the
-    specified agent without injecting raw answers, transcripts, or irrelevant context.
+    Format a strictly bounded, role-specific persistent memory slice plus
+    board-accurate curriculum grounding for the specified agent without injecting
+    raw answers, transcripts, or full-board syllabus dumps.
     """
+    from backend.app.services.curriculum_intelligence_service import (
+        format_curriculum_grounding_context,
+    )
+
+    lines: List[str] = []
     rel_mem = state.get("relevant_memory")
-    if not isinstance(rel_mem, dict):
-        return ""
-    slices = rel_mem.get("agent_slices") or {}
-    raw_lines = slices.get(agent_role) or []
-    lines = [
-        f"- {str(item).strip()[:180]}"
-        for item in raw_lines[:max_lines]
-        if isinstance(item, str) and item.strip()
-    ]
-    cont = rel_mem.get("continuity_context")
-    if agent_role == "teaching_agent" and isinstance(cont, dict) and cont.get("continuity_reason"):
-        lines.append(f"- Resumed continuity mode: {cont['continuity_reason']} (build on prior session cleanly)")
-    obj = state.get("learning_objective")
-    if isinstance(obj, dict):
-        nba = obj.get("next_best_action") or {}
-        if agent_role == "teaching_agent" and nba.get("action_label"):
-            lines.append(f"- Unified objective: {obj.get('objective_title', 'Study Progression')} | Next step: {nba['action_label']}")
-        elif agent_role == "study_planner" and obj.get("revision_queue"):
-            rev_titles = ", ".join(str(r.get("topic_title") or r.get("topic_id")) for r in obj["revision_queue"][:2])
-            if rev_titles:
-                lines.append(f"- Priority revision queue: {rev_titles}")
-    if not lines:
-        p_ctx = state.get("proactive_context")
-        if not isinstance(p_ctx, dict):
-            return ""
+    if isinstance(rel_mem, dict):
+        slices = rel_mem.get("agent_slices") or {}
+        raw_lines = slices.get(agent_role) or []
+        lines.extend(
+            f"- {str(item).strip()[:180]}"
+            for item in raw_lines[:max_lines]
+            if isinstance(item, str) and item.strip()
+        )
+        cont = rel_mem.get("continuity_context")
+        if agent_role == "teaching_agent" and isinstance(cont, dict) and cont.get("continuity_reason"):
+            lines.append(f"- Resumed continuity mode: {cont['continuity_reason']} (build on prior session cleanly)")
+        obj = state.get("learning_objective")
+        if isinstance(obj, dict):
+            nba = obj.get("next_best_action") or {}
+            if agent_role == "teaching_agent" and nba.get("action_label"):
+                lines.append(f"- Unified objective: {obj.get('objective_title', 'Study Progression')} | Next step: {nba['action_label']}")
+            elif agent_role == "study_planner" and obj.get("revision_queue"):
+                rev_titles = ", ".join(str(r.get("topic_title") or r.get("topic_id")) for r in obj["revision_queue"][:2])
+                if rev_titles:
+                    lines.append(f"- Priority revision queue: {rev_titles}")
+
     p_ctx = state.get("proactive_context")
     if isinstance(p_ctx, dict) and agent_role in ("teaching_agent", "student_mentor", "study_planner"):
         pref_mode = p_ctx.get("preferred_interaction_mode")
@@ -636,6 +639,9 @@ def format_personal_teacher_context(
             lines.append("- Delivery preference: Clear scannable structure for reading.")
         if p_ctx.get("in_quiet_period") or p_ctx.get("proactive_opt_in") is False:
             lines.append("- Quiet boundary: Answer directly without unsolicited reminders or extra nudges.")
-    if not lines:
+
+    board_block = format_curriculum_grounding_context(state, agent_role)
+    if not lines and not board_block:
         return ""
-    return f"Personal Teacher Context ({agent_role}):\n" + "\n".join(lines) + "\n"
+    header = f"Personal Teacher Context ({agent_role}):\n" + "\n".join(lines) + "\n" if lines else ""
+    return f"{header}{board_block}"

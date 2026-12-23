@@ -11,6 +11,11 @@ from backend.app.db.models.learner_memory import StudentMisconception, LearnerPr
 from backend.app.db.models.rate_limit import RateLimitRecord
 from backend.app.db.models.learning_runtime import LearningEvent, LearningTask
 from backend.app.db.models.personal_memory import StudentLearningMemory
+from backend.app.db.models.curriculum_registry import (
+    CurriculumDocument,
+    CurriculumEntry,
+    StudentCurriculumProfile,
+)
 
 __all__ = [
     "Base",
@@ -40,4 +45,7 @@ __all__ = [
     "LearningEvent",
     "LearningTask",
     "StudentLearningMemory",
+    "CurriculumDocument",
+    "CurriculumEntry",
+    "StudentCurriculumProfile",
 ]

@@ -1,11 +1,95 @@
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
+from pydantic import BaseModel, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.db.models.student import Student
+from backend.app.services.curriculum_intelligence_service import (
+    get_board_catalog,
+    get_student_curriculum_profile,
+    list_curriculum_documents,
+    upsert_student_curriculum_profile,
+)
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.api.security import get_db, get_current_student
 
 router = APIRouter(prefix="/curriculum", tags=["Curriculum"])
+
+
+class StudentCurriculumProfileUpdateRequest(BaseModel):
+    board_code: str = Field(..., min_length=2, max_length=40)
+    academic_year: Optional[str] = Field(default=None, max_length=20)
+    class_or_year: int = Field(..., ge=0, le=12)
+    stream_code: Optional[str] = Field(default=None, max_length=30)
+    subjects: Optional[List[str]] = None
+    medium: Optional[str] = Field(default=None, max_length=20)
+    confirm_change: bool = False
+
+
+@router.get("/boards")
+async def get_supported_boards() -> Dict[str, Any]:
+    """Return versioned supported Indian curriculum boards, pathways, streams, and official portal URLs."""
+    return get_board_catalog()
+
+
+@router.get("/documents")
+async def get_curriculum_documents(
+    board_code: Optional[str] = None,
+    academic_year: Optional[str] = None,
+    include_superseded: bool = False,
+    _current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """List official-source-first curriculum documents cleanly labeled as current/superseded and verified/pending."""
+    docs = await list_curriculum_documents(
+        db,
+        board_code=board_code,
+        academic_year=academic_year,
+        include_superseded=include_superseded,
+    )
+    await db.commit()
+    return {"total": len(docs), "documents": docs}
+
+
+@router.get("/profile")
+async def get_my_curriculum_profile(
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Return the authenticated student's active multi-board curriculum selection (strictly student-scoped)."""
+    try:
+        return await get_student_curriculum_profile(db, student_id=current_student.id)
+    except ValueError as e:
+        raise HTTPException(status_code=404, detail=str(e))
+
+
+@router.put("/profile")
+async def update_my_curriculum_profile(
+    req: StudentCurriculumProfileUpdateRequest,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Save or update the authenticated student's board, academic year, class/year, pathway,
+    stream, subjects, and medium without mutating historical learning progress.
+    """
+    try:
+        res = await upsert_student_curriculum_profile(
+            db,
+            student_id=current_student.id,
+            board_code=req.board_code,
+            academic_year=req.academic_year,
+            class_or_year=req.class_or_year,
+            stream_code=req.stream_code,
+            subjects=req.subjects,
+            medium=req.medium,
+            confirm_change=bool(req.confirm_change),
+        )
+        if res.get("updated"):
+            await db.commit()
+        return res
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
 @router.get("/my-curriculum")
 async def get_my_curriculum(

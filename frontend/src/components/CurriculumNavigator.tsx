@@ -1,9 +1,15 @@
 import React, { useState, useEffect } from 'react';
 import {
-  getMyCurriculum,
+  BoardCatalogResponse,
+  CurriculumBoardInfo,
   CurriculumSubject,
   CurriculumTopic,
+  getMyCurriculum,
+  getMyCurriculumProfile,
+  getSupportedBoards,
   StudentAuthContext,
+  StudentCurriculumProfileResponse,
+  updateMyCurriculumProfile,
 } from '../services/api';
 
 interface CurriculumNavigatorProps {
@@ -11,6 +17,7 @@ interface CurriculumNavigatorProps {
   activeTopicId?: string | null;
   onSelectTopic: (topicId: string, chapterTitle: string, subjectName: string) => void;
   onBackToTutor?: () => void;
+  onProfileUpdated?: (profile: StudentCurriculumProfileResponse) => void;
 }
 
 export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
@@ -18,6 +25,7 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
   activeTopicId,
   onSelectTopic,
   onBackToTutor,
+  onProfileUpdated,
 }) => {
   const [curriculum, setCurriculum] = useState<CurriculumSubject[]>([]);
   const [loading, setLoading] = useState<boolean>(true);
@@ -28,22 +36,108 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
     grade: 10,
     level: 'school',
   });
+  const [boardsCatalog, setBoardsCatalog] = useState<BoardCatalogResponse | null>(null);
+  const [studentProfile, setStudentProfile] = useState<StudentCurriculumProfileResponse | null>(null);
+  const [setupOpen, setSetupOpen] = useState<boolean>(false);
+  const [draftBoard, setDraftBoard] = useState<string>('ap_ssc');
+  const [draftYear, setDraftYear] = useState<string>('2026-2027');
+  const [draftClass, setDraftClass] = useState<number>(10);
+  const [draftStream, setDraftStream] = useState<string>('');
+  const [draftMedium, setDraftMedium] = useState<string>('en-IN');
+  const [draftSubjects, setDraftSubjects] = useState<string[]>([]);
+  const [savingSetup, setSavingSetup] = useState<boolean>(false);
+  const [setupError, setSetupError] = useState<string | null>(null);
+  const [pendingConfirmMsg, setPendingConfirmMsg] = useState<string | null>(null);
+
+  const syncDraftFromBoard = (
+    catalog: BoardCatalogResponse | null,
+    bCode: string,
+    clsNum: number,
+    streamVal: string
+  ) => {
+    const bInfo: CurriculumBoardInfo | undefined = catalog?.boards.find((b) => b.board_code === bCode);
+    if (!bInfo) return;
+    const matchOpt =
+      bInfo.class_options.find(
+        (o) =>
+          o.class_or_year === clsNum &&
+          (!o.stream_code || o.stream_code === streamVal || !streamVal)
+      ) || bInfo.class_options[0];
+    if (matchOpt) {
+      setDraftClass(matchOpt.class_or_year);
+      setDraftStream(matchOpt.stream_code || '');
+      setDraftSubjects(matchOpt.subjects);
+    }
+    if (bInfo.mediums.length > 0 && !bInfo.mediums.includes(draftMedium)) {
+      setDraftMedium(bInfo.mediums[0]);
+    }
+  };
 
   const fetchCurriculum = async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await getMyCurriculum(auth);
+      const [res, catRes, profRes] = await Promise.all([
+        getMyCurriculum(auth),
+        getSupportedBoards().catch(() => null),
+        auth?.token ? getMyCurriculumProfile(auth).catch(() => null) : Promise.resolve(null),
+      ]);
       setCurriculum(res.curriculum || []);
       setGradeInfo({
         grade: res.grade_or_year,
         level: res.education_level,
         stream: res.group_stream,
       });
+      if (catRes) setBoardsCatalog(catRes);
+      if (profRes) {
+        setStudentProfile(profRes);
+        setDraftBoard(profRes.board_code);
+        setDraftYear(profRes.academic_year);
+        setDraftClass(profRes.class_or_year);
+        setDraftStream(profRes.stream_code || '');
+        setDraftMedium(profRes.medium);
+        setDraftSubjects(profRes.selected_subjects || []);
+      }
     } catch (err: any) {
       setError(err?.detail || err?.message || 'Failed to load curriculum syllabus');
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleSaveCurriculumProfile = async (confirmChange: boolean) => {
+    if (!auth?.token || savingSetup) return;
+    setSavingSetup(true);
+    setSetupError(null);
+    try {
+      const res = await updateMyCurriculumProfile(
+        {
+          board_code: draftBoard,
+          academic_year: draftYear,
+          class_or_year: draftClass,
+          stream_code: draftStream || null,
+          subjects: draftSubjects,
+          medium: draftMedium,
+          confirm_change: confirmChange,
+        },
+        auth
+      );
+      if (res.requires_confirmation) {
+        setPendingConfirmMsg(
+          res.message ||
+            'Confirm switching board/class? Your existing mastery and quiz history will stay intact.'
+        );
+      } else if (res.updated && res.profile) {
+        setStudentProfile(res.profile);
+        setPendingConfirmMsg(null);
+        setSetupOpen(false);
+        onProfileUpdated?.(res.profile);
+        await fetchCurriculum();
+      }
+    } catch (err: any) {
+      setSetupError(err?.detail || err?.message || 'Unable to update curriculum selection.');
+    } finally {
+      setSavingSetup(false);
     }
   };
 
@@ -143,29 +237,291 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
             </h2>
           </div>
           <p style={{ color: '#64748b', fontSize: '0.875rem', marginTop: '0.25rem' }}>
-            Enrolled Syllabus: <strong style={{ color: '#0f172a' }}>Class {gradeInfo.grade}</strong> {gradeInfo.stream ? `(${gradeInfo.stream})` : ''} • Verified Textbook Alignments
+            {studentProfile ? (
+              <span data-testid="enrolled-board-summary">
+                Board: <strong style={{ color: '#0f172a' }}>{studentProfile.board_name}</strong> •{' '}
+                {studentProfile.pathway_label} ({studentProfile.academic_year})
+                {studentProfile.stream_code ? ` • ${studentProfile.stream_code}` : ''}
+              </span>
+            ) : (
+              <span>
+                Enrolled Syllabus: <strong style={{ color: '#0f172a' }}>Class {gradeInfo.grade}</strong>{' '}
+                {gradeInfo.stream ? `(${gradeInfo.stream})` : ''} • Verified Textbook Alignments
+              </span>
+            )}
           </p>
         </div>
 
-        <button
-          onClick={fetchCurriculum}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: '0.4rem',
-            background: '#f8fafc',
-            border: '1px solid #e2e8f0',
-            borderRadius: '8px',
-            padding: '0.4rem 0.8rem',
-            fontSize: '0.85rem',
-            fontWeight: 600,
-            color: '#4f46e5',
-            cursor: 'pointer',
-          }}
-        >
-          🔄 Refresh
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          {boardsCatalog && auth?.token && (
+            <button
+              type="button"
+              data-testid="toggle-curriculum-setup-btn"
+              onClick={() => {
+                setSetupOpen((prev) => !prev);
+                setPendingConfirmMsg(null);
+                setSetupError(null);
+              }}
+              style={{
+                background: '#eef2ff',
+                border: '1px solid #c7d2fe',
+                borderRadius: '8px',
+                padding: '0.4rem 0.85rem',
+                fontSize: '0.85rem',
+                fontWeight: 600,
+                color: '#3730a3',
+                cursor: 'pointer',
+              }}
+            >
+              🎓 Change Board / Class
+            </button>
+          )}
+          <button
+            onClick={fetchCurriculum}
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              gap: '0.4rem',
+              background: '#f8fafc',
+              border: '1px solid #e2e8f0',
+              borderRadius: '8px',
+              padding: '0.4rem 0.8rem',
+              fontSize: '0.85rem',
+              fontWeight: 600,
+              color: '#4f46e5',
+              cursor: 'pointer',
+            }}
+          >
+            🔄 Refresh
+          </button>
+        </div>
       </div>
+
+      {setupOpen && boardsCatalog && (() => {
+        const activeBoard = boardsCatalog.boards.find((b) => b.board_code === draftBoard) || boardsCatalog.boards[0];
+        const uniqueClasses = Array.from(
+          new Map(activeBoard.class_options.map((o) => [o.class_or_year, o])).values()
+        );
+        const streamsForClass = activeBoard.class_options
+          .filter((o) => o.class_or_year === draftClass && o.stream_code)
+          .map((o) => o.stream_code as string);
+        const currentOpt =
+          activeBoard.class_options.find(
+            (o) =>
+              o.class_or_year === draftClass &&
+              (!o.stream_code || o.stream_code === draftStream)
+          ) || activeBoard.class_options[0];
+        return (
+          <div
+            data-testid="curriculum-setup-bar"
+            style={{
+              background: '#f8fafc',
+              border: '1px solid #cbd5e1',
+              borderRadius: '14px',
+              padding: '1rem',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: '0.75rem',
+            }}
+          >
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                Board:{' '}
+                <select
+                  data-testid="setup-board-select"
+                  value={draftBoard}
+                  onChange={(e) => {
+                    const nb = e.target.value;
+                    setDraftBoard(nb);
+                    setPendingConfirmMsg(null);
+                    syncDraftFromBoard(boardsCatalog, nb, 10, '');
+                  }}
+                >
+                  {boardsCatalog.boards.map((b) => (
+                    <option key={b.board_code} value={b.board_code}>
+                      {b.board_name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                Session:{' '}
+                <select
+                  data-testid="setup-year-select"
+                  value={draftYear}
+                  onChange={(e) => setDraftYear(e.target.value)}
+                >
+                  {activeBoard.academic_years.map((ay) => (
+                    <option key={ay} value={ay}>
+                      {ay}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                Class / Year:{' '}
+                <select
+                  data-testid="setup-class-select"
+                  value={draftClass}
+                  onChange={(e) => {
+                    const nc = Number(e.target.value);
+                    setDraftClass(nc);
+                    setPendingConfirmMsg(null);
+                    syncDraftFromBoard(boardsCatalog, draftBoard, nc, draftStream);
+                  }}
+                >
+                  {uniqueClasses.map((opt) => (
+                    <option key={opt.class_or_year} value={opt.class_or_year}>
+                      {opt.class_label} — {opt.pathway_label}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              {streamsForClass.length > 0 && (
+                <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                  Stream:{' '}
+                  <select
+                    data-testid="setup-stream-select"
+                    value={draftStream || streamsForClass[0]}
+                    onChange={(e) => {
+                      const ns = e.target.value;
+                      setDraftStream(ns);
+                      syncDraftFromBoard(boardsCatalog, draftBoard, draftClass, ns);
+                    }}
+                  >
+                    {streamsForClass.map((st) => (
+                      <option key={st} value={st}>
+                        {st}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                Medium:{' '}
+                <select
+                  data-testid="setup-medium-select"
+                  value={draftMedium}
+                  onChange={(e) => setDraftMedium(e.target.value)}
+                >
+                  {activeBoard.mediums.map((m) => (
+                    <option key={m} value={m}>
+                      {m}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+
+            {currentOpt && (
+              <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.4rem', alignItems: 'center' }}>
+                <span style={{ fontSize: '0.8rem', color: '#475569', fontWeight: 600 }}>Subjects:</span>
+                {currentOpt.subjects.map((sub) => {
+                  const selected = draftSubjects.includes(sub);
+                  return (
+                    <button
+                      key={sub}
+                      type="button"
+                      onClick={() =>
+                        setDraftSubjects((prev) =>
+                          prev.includes(sub)
+                            ? prev.length > 1
+                              ? prev.filter((x) => x !== sub)
+                              : prev
+                            : [...prev, sub]
+                        )
+                      }
+                      style={{
+                        padding: '0.2rem 0.55rem',
+                        borderRadius: '999px',
+                        border: selected ? '1px solid #4f46e5' : '1px solid #cbd5e1',
+                        background: selected ? '#eef2ff' : '#ffffff',
+                        color: selected ? '#3730a3' : '#64748b',
+                        fontSize: '0.76rem',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      {selected ? '✓ ' : ''}
+                      {sub}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {setupError && (
+              <div role="alert" style={{ color: '#b91c1c', fontSize: '0.82rem' }}>
+                {setupError}
+              </div>
+            )}
+
+            {pendingConfirmMsg && (
+              <div
+                data-testid="curriculum-change-confirm"
+                style={{
+                  background: '#fefce8',
+                  border: '1px solid #fde047',
+                  borderRadius: '8px',
+                  padding: '0.6rem 0.8rem',
+                  fontSize: '0.82rem',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  flexWrap: 'wrap',
+                  gap: '0.5rem',
+                }}
+              >
+                <span>{pendingConfirmMsg}</span>
+                <button
+                  type="button"
+                  data-testid="confirm-curriculum-switch-btn"
+                  disabled={savingSetup}
+                  onClick={() => handleSaveCurriculumProfile(true)}
+                  style={{
+                    background: '#4f46e5',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '6px',
+                    padding: '0.35rem 0.75rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {savingSetup ? 'Saving...' : '✓ Confirm Curriculum Switch'}
+                </button>
+              </div>
+            )}
+
+            {!pendingConfirmMsg && (
+              <div style={{ display: 'flex', justifyContent: 'flex-end' }}>
+                <button
+                  type="button"
+                  data-testid="save-curriculum-profile-btn"
+                  disabled={savingSetup}
+                  onClick={() => handleSaveCurriculumProfile(false)}
+                  style={{
+                    background: '#4f46e5',
+                    color: '#ffffff',
+                    border: 'none',
+                    borderRadius: '8px',
+                    padding: '0.4rem 0.9rem',
+                    fontSize: '0.83rem',
+                    fontWeight: 600,
+                    cursor: 'pointer',
+                  }}
+                >
+                  {savingSetup ? 'Saving...' : 'Save Curriculum Selection'}
+                </button>
+              </div>
+            )}
+          </div>
+        );
+      })()}
 
       {/* Search Bar & Subject Filter Buttons */}
       <div style={{ display: 'flex', flexDirection: 'column', gap: '0.75rem', background: '#ffffff', border: '1px solid #e2e8f0', borderRadius: '14px', padding: '1rem', boxShadow: '0 2px 8px rgba(0,0,0,0.04)' }}>

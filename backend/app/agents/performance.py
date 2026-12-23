@@ -172,6 +172,17 @@ class PerformanceAnalyst:
         state["current_mastery"] = new_mastery
         state["recommended_difficulty"] = rec_diff
         state["weak_concepts"] = weak
+        if isinstance(state.get("board_curriculum_context"), dict):
+            bc = state["board_curriculum_context"]
+            analysis["board_curriculum"] = {
+                "board_code": bc.get("source_board"),
+                "board_name": bc.get("board_name"),
+                "academic_year": bc.get("academic_year"),
+                "class_label": bc.get("class_label"),
+                "pathway": bc.get("pathway_label"),
+                "stream_code": bc.get("stream_code"),
+                "verification_status": bc.get("verification_status"),
+            }
         state["performance_analysis"] = analysis
 
         # Phase E/G/H/I: Longitudinal stagnation check, self-evaluation & autonomous next-action contract (0 LLM calls)
