@@ -347,6 +347,33 @@ async def build_companion_brief(
     except Exception:
         outcome_summary = None
 
+    exam_readiness_summary: Optional[Dict[str, Any]] = None
+    active_mock_exam: Optional[Dict[str, Any]] = None
+    try:
+        from backend.app.services.exam_preparation_service import ExamPreparationService
+
+        active_mock_exam = await ExamPreparationService.get_active_mock_exam(
+            session, student_id=student.id, now=ref_now
+        )
+        rd = await ExamPreparationService.compute_exam_readiness(
+            session,
+            student_id=student.id,
+            knowledge_profile=kp,
+            language=eff_lang,
+            now=ref_now,
+        )
+        rd_counts = rd.get("counts") or {}
+        exam_readiness_summary = {
+            "readiness_band": rd.get("readiness_band"),
+            "evaluated_topics": int(rd_counts.get("evaluated_topics") or 0),
+            "total_syllabus_topics": int(rd_counts.get("total_syllabus_topics") or 0),
+            "unassessed_topics": int(rd_counts.get("unassessed_topics") or 0),
+            "summary_text": rd.get("student_summary"),
+        }
+    except Exception:
+        exam_readiness_summary = None
+        active_mock_exam = None
+
     return {
         "student_id": student.id,
         "student_nickname": student.nickname,
@@ -367,6 +394,8 @@ async def build_companion_brief(
         "continuity_summary": continuity_summary,
         "learning_objective": learning_objective,
         "outcome_summary": outcome_summary,
+        "exam_readiness_summary": exam_readiness_summary,
+        "active_mock_exam": active_mock_exam,
         "knowledge_totals": {
             "topics_started": topics_started,
             "topics_strong": int(totals.get("topics_strong") or 0),
@@ -549,6 +578,7 @@ def build_turn_companion_context(
         "adaptive_recommendation": safe_rec,
         "active_goal": safe_goal,
         "learning_objective": safe_obj,
+        "active_mock_exam": result_state.get("active_mock_exam"),
         "outcome_stage": (
             (result_state.get("learning_outcome_profile") or {}).get("goal_achievement", {}).get("assurance_stage")
             if isinstance(result_state.get("learning_outcome_profile"), dict)

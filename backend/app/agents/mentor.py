@@ -70,6 +70,29 @@ def _try_build_deterministic_progress_reply(
         return None
 
     msg_lower = msg.lower()
+
+    # Phase K deterministic replies: Exam Readiness, Pending Syllabus, and Mistake Diagnosis (0 LLM calls)
+    exam_rd = state.get("exam_readiness")
+    exam_mistakes = state.get("exam_mistake_analysis")
+    if isinstance(exam_mistakes, dict) and exam_mistakes.get("student_summary"):
+        summary_txt = str(exam_mistakes["student_summary"])
+        return {
+            "markdown": f"### 🔍 తప్పుల విశ్లేషణ (Mistake Analysis)\n\n{summary_txt}",
+            "speech": clean_text_for_speech(summary_txt),
+            "outcome": "deterministic_exam_mistake_diagnosis",
+        }
+    if isinstance(exam_rd, dict) and exam_rd.get("student_summary"):
+        counts = exam_rd.get("counts") or {}
+        pending_n = int(counts.get("unassessed_topics") or 0)
+        summary_txt = str(exam_rd["student_summary"])
+        lims = exam_rd.get("limitations_and_uncertainty") or []
+        lim_note = f"\n\n*Note:* {lims[0]}" if lims else ""
+        return {
+            "markdown": f"### 🎓 పరీక్ష సిద్ధత (Exam Readiness: {exam_rd.get('readiness_band', 'early').replace('_', ' ').title()})\n\n{summary_txt}\n\n- Pending/Unassessed chapters: **{pending_n}**{lim_note}",
+            "speech": clean_text_for_speech(summary_txt),
+            "outcome": "deterministic_exam_readiness_report",
+        }
+
     if _COMPLEX_MENTOR_PROGRESS_RE.search(msg_lower) or any(t in msg_lower for t in _COMPLEX_MENTOR_TELUGU):
         return None
 

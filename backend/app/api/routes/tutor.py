@@ -455,6 +455,106 @@ async def get_tutor_companion_brief(
     await db.commit()
     return brief
 
+
+class MockExamStartRequest(BaseModel):
+    scope: str = Field(default="full_syllabus")
+    subject_hint: Optional[str] = None
+    topic_id: Optional[str] = None
+    question_count: int = Field(default=4, ge=2, le=10)
+    duration_minutes: Optional[int] = Field(default=None, ge=5, le=180)
+
+
+class MockExamAnswerRequest(BaseModel):
+    question_id: Optional[str] = None
+    answer_text: str = Field(min_length=1)
+
+
+@router.post("/mock-exams")
+async def start_or_resume_mock_exam(
+    req: MockExamStartRequest,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Start or recover a timed, student-isolated practice mock exam aligned to syllabus."""
+    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+    try:
+        mock_state = await ExamPreparationService.create_timed_mock_exam(
+            db,
+            current_student,
+            scope=req.scope,
+            subject_hint=req.subject_hint,
+            topic_id=req.topic_id,
+            question_count=req.question_count,
+            duration_minutes=req.duration_minutes,
+            language=current_student.preferred_language,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+    await db.commit()
+    return mock_state
+
+
+@router.get("/mock-exams/active")
+async def get_active_timed_mock_exam(
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Recover an active interrupted timed mock exam for the authenticated student."""
+    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+    active = await ExamPreparationService.get_active_mock_exam(
+        db, student_id=current_student.id
+    )
+    await db.commit()
+    return {"active_mock_exam": active}
+
+
+@router.post("/mock-exams/{mock_id}/answer")
+async def submit_timed_mock_exam_answer(
+    mock_id: str,
+    req: MockExamAnswerRequest,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Evaluate a mock exam answer, update per-topic mastery, and advance cleanly."""
+    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+    try:
+        res = await ExamPreparationService.submit_mock_answer(
+            db,
+            current_student,
+            mock_id=mock_id,
+            question_id=req.question_id,
+            answer_text=req.answer_text,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    await db.commit()
+    return res
+
+
+@router.post("/mock-exams/{mock_id}/finish")
+async def finish_timed_mock_exam(
+    mock_id: str,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Complete a timed mock examination early and return mistake & readiness diagnosis."""
+    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+    try:
+        res = await ExamPreparationService.finish_mock_exam(
+            db,
+            student_id=current_student.id,
+            mock_id=mock_id,
+            language=current_student.preferred_language,
+        )
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e))
+    await db.commit()
+    return res
+
 def is_duplicate_answer_unique_violation(err: IntegrityError) -> bool:
     """
     Explicitly classifies whether an IntegrityError was caused by the composite unique constraint
@@ -646,7 +746,7 @@ async def execute_tutor_turn(
     # Safely transition the old quiz to 'abandoned' and reset session active quiz state.
     if pending_row and topic:
         pq_q, pq_quiz = pending_row
-        if pq_quiz.topic_id != topic.id:
+        if pq_quiz.topic_id != topic.id and not str(pq_quiz.id).startswith("mock_"):
             pq_quiz.status = "abandoned"
             session.active_quiz_id = None
             session.active_question_id = None
@@ -1100,8 +1200,9 @@ async def execute_tutor_turn(
                                 resolution_evidence=f"Turn {turn_id}: Demonstrated mastery with correct answer (score={ev_score:.2f})",
                             )
 
-                    active_q.status = "completed"
-                    active_q.score_percentage = float(eval_res.get("score", 0.0)) * 100.0
+                    if not str(active_q.id).startswith("mock_"):
+                        active_q.status = "completed"
+                        active_q.score_percentage = float(eval_res.get("score", 0.0)) * 100.0
 
                     # Remediation lifecycle persistence & increment
                     is_correct = bool(eval_res.get("is_correct", False))
@@ -1111,7 +1212,7 @@ async def execute_tutor_turn(
                     else:
                         # Failed answer: increment remediation retry count exactly once
                         session.remediation_count += 1
-                        if session.remediation_count >= 3:
+                        if session.remediation_count >= 3 and not str(active_q.id).startswith("mock_"):
                             # Ceiling reached: stop automatic remediation follow-up questions
                             result_state["quiz_question"] = None
                             limit_note = (
@@ -1127,9 +1228,52 @@ async def execute_tutor_turn(
                             final_reply += limit_note
                             result_state["final_response"] = final_reply
 
-                # Clear session active question unless a fresh question was generated in this turn
-                session.active_quiz_id = None
-                session.active_question_id = None
+                if str(active_q.id).startswith("mock_"):
+                    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+                    next_mock = await ExamPreparationService.get_active_mock_exam(
+                        db, student_id=current_student.id, now=now
+                    )
+                    if next_mock is not None and isinstance(next_mock.get("current_question"), dict):
+                        cq = next_mock["current_question"]
+                        session.active_quiz_id = active_q.id
+                        session.active_question_id = cq["id"]
+                        result_state["active_mock_exam"] = next_mock
+                        result_state["quiz_question"] = {
+                            **cq,
+                            "is_practice_simulation": True,
+                            "duration_minutes": next_mock.get("duration_minutes"),
+                            "remaining_seconds": next_mock.get("remaining_seconds"),
+                        }
+                        rem_mins = max(1, (int(next_mock.get("remaining_seconds") or 0) + 59) // 60)
+                        final_reply += (
+                            f"\n\n---\n**Next Mock Question ({cq.get('question_number')}/{next_mock.get('questions_total')}, ⏱️ ~{rem_mins} min left):**\n"
+                            f"{cq.get('question_text', '')}"
+                        )
+                        result_state["final_response"] = final_reply
+                    else:
+                        mock_fin = await ExamPreparationService.finish_mock_exam(
+                            db,
+                            student_id=current_student.id,
+                            mock_id=active_q.id,
+                            language=current_student.preferred_language,
+                            now=now,
+                        )
+                        session.active_quiz_id = None
+                        session.active_question_id = None
+                        result_state["active_mock_exam"] = mock_fin
+                        result_state["quiz_question"] = None
+                        final_reply += (
+                            f"\n\n---\n### 🏁 Mock Practice Complete ({mock_fin.get('correct_count')}/{mock_fin.get('questions_total')} correct, "
+                            f"Score: {mock_fin.get('score_percentage')}%)\n"
+                            f"{(mock_fin.get('mistake_analysis') or {}).get('student_summary', '')}\n\n"
+                            f"{(mock_fin.get('exam_readiness') or {}).get('student_summary', '')}"
+                        )
+                        result_state["final_response"] = final_reply
+                else:
+                    # Clear session active question unless a fresh question was generated in this turn
+                    session.active_quiz_id = None
+                    session.active_question_id = None
 
         # Check if student explicitly cancelled active quiz
         elif pending_row and result_state.get("quiz_question") is None and "రద్దు చేయబడింది" in final_reply:
@@ -1139,9 +1283,52 @@ async def execute_tutor_turn(
             session.active_question_id = None
             session.remediation_count = 0
 
+        # Phase K: If MasterOrchestrator queued a conversational timed mock simulation, persist it cleanly
+        pending_mock_req = result_state.get("_pending_mock_request")
+        if (
+            isinstance(pending_mock_req, dict)
+            and workflow == WorkflowType.QUIZ_GENERATION.value
+            and not pending_row
+        ):
+            try:
+                from backend.app.services.exam_preparation_service import ExamPreparationService
+
+                mock_state = await ExamPreparationService.create_timed_mock_exam(
+                    db,
+                    current_student,
+                    scope=str(pending_mock_req.get("scope") or "full_syllabus"),
+                    subject_hint=pending_mock_req.get("subject_hint"),
+                    topic_id=pending_mock_req.get("topic_id") or (topic.id if topic else None),
+                    language=current_student.preferred_language,
+                    now=now,
+                )
+                cq = mock_state.get("current_question") or {}
+                if cq.get("id"):
+                    session.active_quiz_id = mock_state["mock_id"]
+                    session.active_question_id = cq["id"]
+                    result_state["active_mock_exam"] = mock_state
+                    result_state["quiz_question"] = {
+                        **cq,
+                        "is_practice_simulation": True,
+                        "duration_minutes": mock_state.get("duration_minutes"),
+                        "remaining_seconds": mock_state.get("remaining_seconds"),
+                    }
+                    final_reply = (
+                        f"### 📝 టైమ్డ్ ప్రాక్టీస్ మాక్ పరీక్ష (Timed Practice Mock — Q{cq.get('question_number', 1)}/{mock_state.get('questions_total', 1)}, ⏱️ {mock_state.get('duration_minutes')} min)\n"
+                        f"*Practice simulation aligned to your syllabus (no official board pattern assumed).*\n\n"
+                        f"**{cq.get('topic_title', 'Syllabus')}:** {cq.get('question_text', '')}\n\n"
+                        f"*Hint:* {cq.get('hint', '')}"
+                    )
+                    result_state["final_response"] = final_reply
+                    is_fresh_quiz = False
+            except Exception:
+                pass
+
         # If a fresh question was generated (either via QUIZ_GENERATION or follow-up in EVALUATION_REMEDIATION_AND_QUIZ)
         fresh_q_data = result_state.get("quiz_question")
         is_fresh_quiz = False
+        if result_state.get("active_mock_exam") is not None:
+            fresh_q_data = None
         if fresh_q_data and isinstance(fresh_q_data, dict) and session.remediation_count < 3:
             if not pending_row:
                 is_fresh_quiz = True

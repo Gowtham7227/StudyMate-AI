@@ -135,6 +135,11 @@ class AgentState(TypedDict, total=False):
     performance_analysis: Optional[Dict[str, Any]]  # Preserved
     knowledge_profile: Optional[Dict[str, Any]]
     learning_outcome_profile: Optional[Dict[str, Any]]
+    exam_readiness: Optional[Dict[str, Any]]
+    exam_preparation_plan: Optional[Dict[str, Any]]
+    exam_mistake_analysis: Optional[Dict[str, Any]]
+    active_mock_exam: Optional[Dict[str, Any]]
+    _pending_mock_request: Optional[Dict[str, Any]]
 
     # -------------------------------------------------------------------------
     # 8. Orchestration, Safeguards & Execution Tracing

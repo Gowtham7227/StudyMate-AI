@@ -379,6 +379,8 @@ def build_unified_learning_objective(
     strategy_intelligence: Optional[Dict[str, Any]] = None,
     curriculum_topics: Optional[List[Dict[str, Any]]] = None,
     recommended_difficulty: Optional[str] = None,
+    exam_readiness: Optional[Dict[str, Any]] = None,
+    exam_preparation_plan: Optional[Dict[str, Any]] = None,
     loop_count: int = 0,
     max_loops: int = 3,
     remaining_llm_budget: Optional[int] = None,
@@ -558,6 +560,23 @@ def build_unified_learning_objective(
             action_type = "targeted_practice"
             reason = "Reinforcing current topic mastery with calibrated challenge practice."
             evidence_refs.append("strong_mastery_maintenance")
+    elif not target_topic_id and isinstance(exam_preparation_plan, dict):
+        next_exam_act = exam_preparation_plan.get("next_recommended_activity")
+        if isinstance(next_exam_act, dict) and next_exam_act.get("topic_id"):
+            target_topic_id = next_exam_act["topic_id"]
+            target_topic_title = next_exam_act.get("topic_title") or target_topic_title
+            act_k = str(next_exam_act.get("activity_type") or "")
+            if act_k in ("weak_topic_remediation", "mistake_correction"):
+                action_type = "repair_misconception"
+            elif act_k == "retention_verification":
+                action_type = "revise_due_concept"
+            elif act_k in ("targeted_practice", "timed_mock_examination"):
+                action_type = "targeted_practice"
+            else:
+                action_type = "start_new_concept"
+            reason = str(next_exam_act.get("reason") or reason)
+            evidence_refs.append(f"exam_activity={act_k or 'exam_prep'}")
+            success_criteria = "Demonstrate verified syllabus mastery and retention before exam."
 
     if action_type not in VALID_NEXT_BEST_ACTIONS:
         action_type = "start_new_concept"

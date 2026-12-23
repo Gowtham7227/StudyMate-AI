@@ -383,6 +383,216 @@ class MasterOrchestrator:
                 return state
 
         # 3. Deterministic Intent Classification
+        from backend.app.services.exam_preparation_service import (
+            ExamPreparationService,
+            classify_exam_interaction_intent,
+            parse_exam_goal_request,
+        )
+
+        exam_intent = classify_exam_interaction_intent(msg)
+        exam_intent_type = exam_intent.get("intent_type")
+
+        if exam_intent_type == "mistake_diagnosis" and self.db_session and state.get("student_id"):
+            await self._hydrate_knowledge_profile(state)
+            try:
+                lang_p = str((state.get("student_context") or {}).get("preferred_language") or state.get("preferred_language") or "en-IN")
+                mistakes = await ExamPreparationService.analyze_exam_mistakes(
+                    self.db_session,
+                    student_id=state["student_id"],
+                    topic_id=state.get("active_topic_id"),
+                    language=lang_p,
+                )
+                state["exam_mistake_analysis"] = mistakes
+                if mistakes.get("recommended_focus_topic_id") and not state.get("active_topic_id"):
+                    state["active_topic_id"] = mistakes["recommended_focus_topic_id"]
+            except Exception:
+                pass
+            wf = WorkflowType.PROGRESS_CHECK.value
+            state["workflow"] = wf
+            state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+            await self._hydrate_goal_and_memory(state)
+            record_agent_handoff(
+                state,
+                from_agent="orchestrator",
+                to_agent="performance_analyst",
+                action="diagnose_mistakes",
+                reason="Student asked why mistakes occurred -> deterministic mistake diagnosis",
+                goal_topic_id=state.get("active_topic_id"),
+            )
+            record_agent_trace(
+                state=state,
+                agent_name="orchestrator",
+                outcome="routed_to_mistake_diagnosis",
+                handoff_reason="Exam/quiz mistake diagnosis inquiry",
+            )
+            return state
+
+        if exam_intent_type == "exam_readiness" and self.db_session and state.get("student_id"):
+            parsed_rd = parse_exam_goal_request(msg, student_context=state.get("student_context"))
+            await self._hydrate_knowledge_profile(state)
+            try:
+                lang_p = str((state.get("student_context") or {}).get("preferred_language") or state.get("preferred_language") or "en-IN")
+                readiness = await ExamPreparationService.compute_exam_readiness(
+                    self.db_session,
+                    student_id=state["student_id"],
+                    subject_hint=parsed_rd.get("subject_hint"),
+                    days_until_exam=parsed_rd.get("days_until_exam"),
+                    knowledge_profile=state.get("knowledge_profile"),
+                    language=lang_p,
+                )
+                state["exam_readiness"] = readiness
+            except Exception:
+                pass
+            wf = WorkflowType.PROGRESS_CHECK.value
+            state["workflow"] = wf
+            state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+            await self._hydrate_goal_and_memory(state)
+            record_agent_handoff(
+                state,
+                from_agent="orchestrator",
+                to_agent="performance_analyst",
+                action="assess_exam_readiness",
+                reason="Student asked about exam readiness or pending syllabus",
+            )
+            record_agent_trace(
+                state=state,
+                agent_name="orchestrator",
+                outcome="routed_to_exam_readiness",
+                handoff_reason="Evidence-based exam readiness inquiry",
+            )
+            return state
+
+        if exam_intent_type in ("exam_prep", "mock_exam"):
+            parsed_ex = parse_exam_goal_request(msg, student_context=state.get("student_context"))
+            if exam_intent_type == "exam_prep" and parsed_ex.get("clarification_needed"):
+                clar_q = parsed_ex.get("clarification_question") or "Which grade and subject are you preparing for?"
+                state["workflow"] = WorkflowType.STUDY_PLANNING.value
+                state["max_llm_budget"] = 0
+                state["final_response"] = clar_q
+                state["visual_content"] = clar_q
+                state["speech_text"] = clar_q
+                state["is_terminal"] = True
+                record_agent_trace(
+                    state=state,
+                    agent_name="orchestrator",
+                    outcome="exam_goal_clarification_requested",
+                    handoff_reason=f"Missing essential exam fields: {parsed_ex.get('missing_fields')}",
+                )
+                return state
+
+            if exam_intent_type == "mock_exam":
+                if self.db_session and state.get("student_id"):
+                    await self._hydrate_knowledge_profile(state)
+                    try:
+                        lang_p = str((state.get("student_context") or {}).get("preferred_language") or state.get("preferred_language") or "en-IN")
+                        readiness = await ExamPreparationService.compute_exam_readiness(
+                            self.db_session,
+                            student_id=state["student_id"],
+                            subject_hint=parsed_ex.get("subject_hint"),
+                            knowledge_profile=state.get("knowledge_profile"),
+                            language=lang_p,
+                        )
+                        state["exam_readiness"] = readiness
+                        topics_rd = readiness.get("topics") or []
+                        if not state.get("active_topic_id") and topics_rd:
+                            first_t = topics_rd[0]
+                            t_obj = await CurriculumService.get_topic_by_id(self.db_session, first_t["topic_id"])
+                            if t_obj is not None:
+                                state["active_topic_id"] = t_obj.id
+                                state["active_topic_name"] = t_obj.chapter_title
+                                state["curriculum_topic_id"] = t_obj.id
+                                state["curriculum_topic_title"] = t_obj.chapter_title
+                                state["verified_formulas_json"] = t_obj.verified_formulas_json
+                                state["learning_objectives_json"] = t_obj.learning_objectives_json
+                    except Exception:
+                        pass
+                state["_pending_mock_request"] = {
+                    "scope": parsed_ex.get("mock_scope", "full_syllabus"),
+                    "subject_hint": parsed_ex.get("subject_hint") or "all",
+                    "topic_id": state.get("active_topic_id"),
+                }
+                wf = WorkflowType.QUIZ_GENERATION.value
+                state["workflow"] = wf
+                state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+                await self._hydrate_goal_and_memory(state)
+                record_agent_handoff(
+                    state,
+                    from_agent="orchestrator",
+                    to_agent="quiz_agent",
+                    action="conduct_practice_mock_exam",
+                    reason=f"Initiated {parsed_ex.get('mock_scope', 'full_syllabus')} practice simulation",
+                    goal_topic_id=state.get("active_topic_id"),
+                )
+                record_agent_trace(
+                    state=state,
+                    agent_name="orchestrator",
+                    outcome="routed_to_mock_exam",
+                    handoff_reason="Routed exam mock request to QuizAgent",
+                )
+                return state
+
+            # Autonomous exam preparation planning
+            wf = WorkflowType.STUDY_PLANNING.value
+            state["workflow"] = wf
+            state["max_llm_budget"] = WORKFLOW_LLM_BUDGETS[wf]
+            state["learning_goal"] = parsed_ex.get("goal_title")
+            state["_goal_target_days"] = parsed_ex.get("days_until_exam") or 30
+            if self.db_session and state.get("student_id"):
+                await self._hydrate_knowledge_profile(state)
+                try:
+                    lang_p = str((state.get("student_context") or {}).get("preferred_language") or state.get("preferred_language") or "en-IN")
+                    readiness = await ExamPreparationService.compute_exam_readiness(
+                        self.db_session,
+                        student_id=state["student_id"],
+                        subject_hint=parsed_ex.get("subject_hint"),
+                        days_until_exam=parsed_ex.get("days_until_exam"),
+                        knowledge_profile=state.get("knowledge_profile"),
+                        language=lang_p,
+                    )
+                    prep_plan = await ExamPreparationService.build_autonomous_preparation_plan(
+                        self.db_session,
+                        student_id=state["student_id"],
+                        readiness=readiness,
+                        subject_hint=parsed_ex.get("subject_hint"),
+                        days_until_exam=parsed_ex.get("days_until_exam"),
+                        daily_study_minutes=parsed_ex.get("daily_study_minutes"),
+                        language=lang_p,
+                    )
+                    state["exam_readiness"] = readiness
+                    state["exam_preparation_plan"] = prep_plan
+                    next_act = prep_plan.get("next_recommended_activity") or {}
+                    if next_act.get("topic_id") and not state.get("active_topic_id"):
+                        state["active_topic_id"] = next_act["topic_id"]
+                        state["active_topic_name"] = next_act.get("topic_title")
+                        state["curriculum_topic_id"] = next_act["topic_id"]
+                        state["curriculum_topic_title"] = next_act.get("topic_title")
+                except Exception:
+                    pass
+            await self._hydrate_goal_and_memory(state)
+            if self.db_session and state.get("student_id"):
+                await self._hydrate_goal_proposal_preview(
+                    state,
+                    goal_title=str(state.get("learning_goal") or "Exam Preparation Plan"),
+                    target_days=int(state.get("_goal_target_days") or 30),
+                    msg=parsed_ex.get("subject_hint") or msg,
+                )
+            record_agent_handoff(
+                state,
+                from_agent="orchestrator",
+                to_agent="study_planner",
+                action="build_exam_preparation_plan",
+                reason="Autonomous exam goal understood; planning syllabus gap & mock roadmap",
+                goal_topic_id=state.get("active_topic_id"),
+                requires_consent=True,
+            )
+            record_agent_trace(
+                state=state,
+                agent_name="orchestrator",
+                outcome="routed_to_exam_prep_planner",
+                handoff_reason="Autonomous exam preparation plan",
+            )
+            return state
+
         if PROGRESS_REGEX.search(msg_lower) or any(t in msg_lower for t in PROGRESS_TELUGU):
             wf = WorkflowType.PROGRESS_CHECK.value
             if self.db_session and state.get("student_id"):
@@ -956,7 +1166,10 @@ class MasterOrchestrator:
                 pending_quiz=state.get("quiz_question") or state.get("pending_quiz"),
                 pending_tasks=pending_tasks_compact,
                 strategy_intelligence=strategy_intel,
+                curriculum_topics=None,
                 recommended_difficulty=state.get("recommended_difficulty"),
+                exam_readiness=state.get("exam_readiness"),
+                exam_preparation_plan=state.get("exam_preparation_plan"),
                 loop_count=int(state.get("loop_count", 0) or 0),
                 max_loops=int(state.get("maximum_loop_count", 3) or 3),
                 remaining_llm_budget=rem_budget,

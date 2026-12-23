@@ -125,6 +125,25 @@ export const ProactiveTutorHero: React.FC<ProactiveTutorHeroProps> = ({
               </span>
             </div>
           )}
+          {brief?.exam_readiness_summary?.readiness_band && (
+            <div className="companion-objective-line" data-testid="companion-exam-readiness">
+              <span>
+                🎓 <strong>{isTeluguUi ? 'పరీక్ష సిద్ధత' : 'Exam Readiness'}:</strong>{' '}
+                {brief.exam_readiness_summary.evaluated_topics ?? 0}/{brief.exam_readiness_summary.total_syllabus_topics ?? 0}{' '}
+                {isTeluguUi ? 'అంశాలు మూల్యాంకనం' : 'topics assessed'} (Practice readiness)
+              </span>
+            </div>
+          )}
+          {brief?.active_mock_exam && brief.active_mock_exam.status === 'in_progress' && (
+            <div className="companion-objective-line" data-testid="companion-active-mock">
+              <span>
+                ⏱️ <strong>{isTeluguUi ? 'కొనసాగుతున్న మాక్ పరీక్ష' : 'Active Mock Exam'}:</strong>{' '}
+                Q{(brief.active_mock_exam.current_question?.question_number ?? (brief.active_mock_exam.questions_answered ?? 0) + 1)}/
+                {brief.active_mock_exam.questions_total ?? 0}{' '}
+                • {Math.max(1, Math.ceil((brief.active_mock_exam.remaining_seconds ?? 0) / 60))}m left
+              </span>
+            </div>
+          )}
         </div>
       </div>
 

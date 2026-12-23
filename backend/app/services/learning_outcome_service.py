@@ -1458,11 +1458,43 @@ class LearningOutcomeService:
         if isinstance(kp.get("active_topic"), dict) and kp["active_topic"].get("topic_id"):
             kp_by_topic[kp["active_topic"]["topic_id"]] = kp["active_topic"]
 
+        lesson_tids: set[str] = set()
+        if topic_id is None:
+            cs_rows = (
+                await session.execute(
+                    select(ConversationSession.remediation_topic_id, ConversationSession.active_topic)
+                    .join(ConversationTurn, ConversationTurn.session_id == ConversationSession.id)
+                    .where(
+                        ConversationSession.student_id == student_id,
+                        ConversationTurn.student_id == student_id,
+                        ConversationTurn.role == "tutor",
+                        ConversationTurn.agent_name.in_(["teaching_agent", "teacher"]),
+                    )
+                )
+            ).all()
+            cs_titles = set()
+            for rem_tid, act_top in cs_rows:
+                if rem_tid:
+                    lesson_tids.add(rem_tid)
+                elif act_top:
+                    cs_titles.add(str(act_top).strip())
+            if cs_titles:
+                matched_tids = (
+                    await session.execute(
+                        select(Topic.id).where(Topic.chapter_title.in_(sorted(cs_titles)))
+                    )
+                ).scalars().all()
+                lesson_tids.update(matched_tids)
+
         candidate_tids = (
             [topic_id]
             if topic_id
             else sorted(
-                set(kp_by_topic.keys()) | set(attempts_by_topic.keys()) | set(lp_by_topic.keys()) | set(misc_by_topic.keys())
+                set(kp_by_topic.keys())
+                | set(attempts_by_topic.keys())
+                | set(lp_by_topic.keys())
+                | set(misc_by_topic.keys())
+                | lesson_tids
             )
         )
 

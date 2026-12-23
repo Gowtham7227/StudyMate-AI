@@ -141,6 +141,33 @@ export interface CompanionLearningObjectiveSummary {
   revision_count?: number;
 }
 
+export interface CompanionExamReadinessSummary {
+  readiness_band?: string | null;
+  evaluated_topics?: number;
+  total_syllabus_topics?: number;
+  unassessed_topics?: number;
+  summary_text?: string | null;
+}
+
+export interface CompanionActiveMockExamSummary {
+  mock_id: string;
+  status: string;
+  scope?: string;
+  is_practice_simulation?: boolean;
+  duration_minutes?: number;
+  remaining_seconds?: number;
+  questions_total?: number;
+  questions_answered?: number;
+  current_question_index?: number;
+  current_question?: {
+    id?: string;
+    topic_title?: string;
+    question_text?: string;
+    question_number?: number;
+    questions_total?: number;
+  } | null;
+}
+
 export interface CompanionOutcomeSummary {
   demonstrated_count?: number;
   retained_count?: number;
@@ -159,6 +186,7 @@ export interface CompanionTurnContext {
   adaptive_recommendation?: AdaptiveQuizRecommendation | null;
   active_goal?: LearningGoalSummary | null;
   learning_objective?: CompanionLearningObjectiveSummary | null;
+  active_mock_exam?: CompanionActiveMockExamSummary | null;
   outcome_stage?: string | null;
   teaching_strategy?: string | null;
   strategy_adapted?: boolean;
@@ -229,6 +257,8 @@ export interface CompanionBriefResponse {
   continuity_summary?: CompanionContinuitySummary | null;
   learning_objective?: CompanionLearningObjectiveSummary | null;
   outcome_summary?: CompanionOutcomeSummary | null;
+  exam_readiness_summary?: CompanionExamReadinessSummary | null;
+  active_mock_exam?: CompanionActiveMockExamSummary | null;
   knowledge_totals?: {
     topics_started: number;
     topics_strong: number;

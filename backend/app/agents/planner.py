@@ -241,13 +241,30 @@ class StudyPlanner:
         if state.get("is_revision_due"):
             rev_note = f" Spaced repetition revision is currently DUE for: {state.get('active_topic_name', 'current topic')}. Prioritize this topic in the schedule."
 
+        exam_prep_block = ""
+        exam_plan = state.get("exam_preparation_plan")
+        exam_rd = state.get("exam_readiness")
+        if isinstance(exam_plan, dict) and exam_plan.get("prioritized_steps"):
+            step_lines = "\n".join(
+                f"- P{s['order']}: {s['topic_title']} [{s['activity_type']}] — {s['reason']}"
+                for s in (exam_plan.get("prioritized_steps") or [])[:5]
+            )
+            rd_note = (
+                f"Readiness={exam_rd.get('readiness_band')}; Evaluated={exam_rd.get('counts', {}).get('evaluated_topics', 0)}/{exam_rd.get('counts', {}).get('total_syllabus_topics', 0)}"
+                if isinstance(exam_rd, dict)
+                else ""
+            )
+            exam_prep_block = (
+                f"\nExam Preparation Priority ({rd_note}, simulation only — no official board blueprint assumed):\n{step_lines}"
+            )
+
         topic_note = f" Active Topic: {state['active_topic_name']}." if state.get("active_topic_name") else ""
         knowledge_signals = format_compact_knowledge_signals(state)
         planner_personal_ctx = format_personal_teacher_context(state, "study_planner", max_lines=3)
         prompt = (
             f"Generate a daily study plan for {student_label}.{topic_note} "
             f"Preferred response language: {lang}. "
-            f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}{milestone_block}"
+            f"Student request: {state.get('user_message', 'Plan my studies')}.{rev_note}{milestone_block}{exam_prep_block}"
             + (f"\n{knowledge_signals}" if knowledge_signals else "")
             + (f"\n{planner_personal_ctx}" if planner_personal_ctx else "")
         )
@@ -306,6 +323,8 @@ class StudyPlanner:
                 )
                 if milestone_block:
                     default_plan = f"### 🎯 Learning Goal Plan: {(goal_summary or {}).get('title', 'Study Plan')}\n{milestone_block.strip()}"
+                if exam_prep_block:
+                    default_plan += f"\n{exam_prep_block}"
                 state["final_response"] = default_plan
                 state["study_plan_output"] = {
                     "tier": tier,

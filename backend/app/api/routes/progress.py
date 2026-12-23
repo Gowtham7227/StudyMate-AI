@@ -852,3 +852,69 @@ async def get_learning_outcomes_report(
         topic_id=topic_id,
         language=eff_lang,
     )
+
+
+@router.get("/exam-readiness")
+async def get_exam_readiness_report(
+    subject_hint: Optional[str] = None,
+    days_until_exam: Optional[int] = None,
+    language: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Phase K — Evidence-driven Exam Readiness & Autonomous Preparation Plan strictly scoped
+    to `current_student`. Distinguishes coverage from mastery, retention, and transfer.
+    """
+    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+    eff_lang = language if language in ("en-IN", "te-IN", "tanglish") else current_student.preferred_language
+    readiness = await ExamPreparationService.compute_exam_readiness(
+        session,
+        student_id=current_student.id,
+        subject_hint=subject_hint,
+        days_until_exam=days_until_exam,
+        language=eff_lang,
+    )
+    prep_plan = await ExamPreparationService.build_autonomous_preparation_plan(
+        session,
+        student_id=current_student.id,
+        readiness=readiness,
+        subject_hint=subject_hint,
+        days_until_exam=days_until_exam,
+        language=eff_lang,
+    )
+    return {
+        **readiness,
+        "preparation_plan": prep_plan,
+    }
+
+
+@router.get("/exam-mistakes")
+async def get_exam_mistake_analysis(
+    quiz_id: Optional[str] = None,
+    topic_id: Optional[str] = None,
+    language: Optional[str] = None,
+    current_student: Student = Depends(get_current_student),
+    session: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """Phase K — Student-scoped mistake diagnosis separating misconceptions and careless slips."""
+    from backend.app.services.exam_preparation_service import ExamPreparationService
+
+    if topic_id:
+        aligned = await CurriculumService.validate_topic_alignment(
+            session=session, student_id=current_student.id, topic_id=topic_id
+        )
+        if not aligned:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Access denied: Topic does not belong to student's syllabus.",
+            )
+    eff_lang = language if language in ("en-IN", "te-IN", "tanglish") else current_student.preferred_language
+    return await ExamPreparationService.analyze_exam_mistakes(
+        session,
+        student_id=current_student.id,
+        quiz_id=quiz_id,
+        topic_id=topic_id,
+        language=eff_lang,
+    )

@@ -448,6 +448,12 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
         unverified_evidence_count: 0,
         summary_text: 'Retained reliably over time: Linear Equations. Needs more step-by-step practice: Quadratic Equations.',
       },
+      exam_readiness_summary: {
+        readiness_band: 'building_readiness',
+        evaluated_topics: 2,
+        total_syllabus_topics: 4,
+        unassessed_topics: 2,
+      },
       suggested_prompts: [],
     });
 
@@ -480,6 +486,9 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       );
       expect(screen.getByTestId('companion-outcome-summary')).toHaveTextContent(
         'Retained reliably over time: Linear Equations'
+      );
+      expect(screen.getByTestId('companion-exam-readiness')).toHaveTextContent(
+        '2/4 topics assessed'
       );
     });
 
