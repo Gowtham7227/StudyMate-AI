@@ -843,6 +843,15 @@ export const VoicePipelineApp: React.FC = () => {
             />
           ) : (
             <main className="pipeline-main-content">
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp"
+                capture="environment"
+                data-testid="image-upload-input"
+                onChange={handleImageFileSelected}
+                style={{ display: 'none' }}
+              />
               {/* Stage 1: Voice-First + Unified Text & Textbook Camera Capture */}
               {currentStep === 'record' && (
                 <div className="stage-card">
@@ -863,17 +872,14 @@ export const VoicePipelineApp: React.FC = () => {
                     className="companion-composer"
                     data-testid="multimodal-composer-form"
                   >
-                    <input
-                      ref={imageInputRef}
-                      type="file"
-                      accept="image/png,image/jpeg,image/webp"
-                      capture="environment"
-                      data-testid="image-upload-input"
-                      onChange={handleImageFileSelected}
-                      style={{ display: 'none' }}
-                    />
                     {attachedImage && (
                       <div className="companion-photo-chip" data-testid="attached-image-preview">
+                        <img
+                          src={attachedImage.previewUrl}
+                          alt="Attached study material preview"
+                          data-testid="attached-image-thumbnail"
+                          style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '6px' }}
+                        />
                         <span>📷 {attachedImage.name}</span>
                         <button
                           type="button"
@@ -991,6 +997,27 @@ export const VoicePipelineApp: React.FC = () => {
                     </div>
                   )}
 
+                  {attachedImage && (
+                    <div className="companion-photo-chip" data-testid="review-attached-image-preview" style={{ marginBottom: '0.75rem' }}>
+                      <img
+                        src={attachedImage.previewUrl}
+                        alt="Attached study material preview"
+                        style={{ width: '40px', height: '40px', objectFit: 'cover', borderRadius: '6px' }}
+                      />
+                      <span>📷 {attachedImage.name}</span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAttachedImage(null);
+                          if (imageInputRef.current) imageInputRef.current.value = '';
+                        }}
+                        aria-label="Remove attached image"
+                      >
+                        ✕
+                      </button>
+                    </div>
+                  )}
+
                   <TranscriptReview
                     initialTranscript={rawTranscript}
                     isTranscribing={false}
@@ -1005,7 +1032,13 @@ export const VoicePipelineApp: React.FC = () => {
               {currentStep === 'agent_thinking' && (
                 <div className="stage-card loading-card">
                   <div className="spinner-lg"></div>
-                  <h3>🧑‍🏫 Your AI Tutor is thinking & preparing a response...</h3>
+                  <h3>
+                    {attachedImage
+                      ? isTeluguUi
+                        ? '🧑‍🏫 మీ ఫోటో మరియు ప్రశ్నను పరిశీలిస్తున్నాను...'
+                        : '🧑‍🏫 Analyzing your photo and preparing a step-by-step response...'
+                      : '🧑‍🏫 Your AI Tutor is thinking & preparing a response...'}
+                  </h3>
                   <p className="loading-subtext">
                     Coordinating curriculum grounding, personalized difficulty, and spoken narration...
                   </p>
@@ -1042,6 +1075,17 @@ export const VoicePipelineApp: React.FC = () => {
                     className="pipeline-next-actions"
                     style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', marginTop: '0.9rem' }}
                   >
+                    <button
+                      type="button"
+                      className="btn-photo-attach"
+                      data-testid="followup-attach-photo-btn"
+                      onClick={() => {
+                        setCurrentStep('record');
+                        setTimeout(() => imageInputRef.current?.click(), 0);
+                      }}
+                    >
+                      📷 {isTeluguUi ? 'ఫోటోతో తదుపరి ప్రశ్న అడగండి' : 'Show Solution / Textbook Photo'}
+                    </button>
                     <button
                       className="btn btn-primary"
                       onClick={handleStartNewTurn}

@@ -177,11 +177,21 @@ export interface CompanionOutcomeSummary {
   summary_text?: string | null;
 }
 
+export interface MultimodalTurnContext {
+  visual_mode?: string | null;
+  handwriting_legibility?: string | null;
+  ocr_uncertain?: boolean;
+  clarification_needed?: boolean;
+  first_error_step?: string | null;
+  omitted_steps?: string[];
+}
+
 export interface CompanionTurnContext {
   ui_mode: 'explanation' | 'quiz' | 'evaluation' | 'remediation' | 'revision' | 'planning' | 'mentorship' | string;
   active_topic_id?: string | null;
   active_topic_name?: string | null;
   has_image_attachment?: boolean;
+  multimodal_context?: MultimodalTurnContext | null;
   proactive_followup?: string | null;
   adaptive_recommendation?: AdaptiveQuizRecommendation | null;
   active_goal?: LearningGoalSummary | null;

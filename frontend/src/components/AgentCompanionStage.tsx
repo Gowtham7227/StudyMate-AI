@@ -377,6 +377,21 @@ export const ContextualLearningBar: React.FC<ContextualLearningBarProps> = ({
             {isTeluguUi ? '🔄 కొత్త వివరణ విధానం' : '🔄 Adapted Teaching Strategy'}
           </span>
         )}
+        {ctx?.has_image_attachment && (
+          <span className="companion-diff-note" data-testid="multimodal-context-badge">
+            {ctx.multimodal_context?.clarification_needed
+              ? isTeluguUi
+                ? '📷 మరింత స్పష్టమైన ఫోటో అవసరం'
+                : '📷 Clearer photo needed to verify handwriting'
+              : ctx.multimodal_context?.visual_mode === 'handwritten_solution'
+              ? isTeluguUi
+                ? '📷 చేతిరాత పరిష్కారం పరిశీలించబడింది'
+                : '📷 Handwritten solution analyzed'
+              : isTeluguUi
+              ? '📷 చిత్రం ఆధారిత వివరణ'
+              : '📷 Visual context included'}
+          </span>
+        )}
         {ctx?.active_goal && (
           <span className="companion-diff-note" data-testid="turn-goal-pill">
             🎯 {ctx.active_goal.completed_milestones}/{ctx.active_goal.total_milestones}{' '}
@@ -415,6 +430,19 @@ export const ContextualLearningBar: React.FC<ContextualLearningBarProps> = ({
             {isTeluguUi ? 'సమాధానం పంపండి' : 'Submit Answer'}
           </button>
         </form>
+      )}
+
+      {ctx?.multimodal_context?.clarification_needed && (
+        <div
+          className="alert-box"
+          role="status"
+          data-testid="multimodal-clarification-notice"
+          style={{ marginTop: '0.5rem', background: '#fffbeb', border: '1px solid #fde68a', color: '#92400e' }}
+        >
+          {isTeluguUi
+            ? 'మీ చేతిరాత లేదా చిత్రంలోని కొన్ని అక్షరాలు స్పష్టంగా లేవు — దయచేసి మరింత స్పష్టమైన ఫోటో అప్‌లోడ్ చేయండి లేదా దశను టైప్ చేయండి.'
+            : 'Some handwritten symbols or steps were unclear in the photo — please snap a clearer photo or type the missing step before we score it.'}
+        </div>
       )}
 
       {ctx?.proactive_followup && (

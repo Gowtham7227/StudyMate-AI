@@ -26,6 +26,7 @@ from backend.app.services.autonomous_goal_service import (
 )
 from backend.app.services.curriculum_resolver import CurriculumTopicResolver
 from backend.app.services.curriculum_service import CurriculumService
+from backend.app.services.multimodal_service import classify_visual_request
 
 # Out-of-scope keywords: higher education, professional coding, non-academic subjects
 OUT_OF_SCOPE_REGEX = re.compile(
@@ -113,6 +114,21 @@ class MasterOrchestrator:
 
         msg = (state.get("user_message") or state.get("user_query") or "").strip()
         msg_lower = msg.lower()
+
+        image_att = state.get("image_attachment")
+        has_image = isinstance(image_att, dict) and bool(image_att.get("bytes"))
+        visual_cls = classify_visual_request(
+            msg,
+            has_image=has_image,
+            has_pending_quiz=bool(state.get("quiz_question") or state.get("pending_quiz")),
+        )
+        if has_image:
+            existing_mm = state.get("multimodal_context") if isinstance(state.get("multimodal_context"), dict) else {}
+            state["multimodal_context"] = {
+                **existing_mm,
+                "has_image": True,
+                "visual_mode": visual_cls["visual_mode"],
+            }
 
         # Check for fresh attempt request to reset remediation loop counter
         if any(w in msg_lower for w in ["fresh attempt", "start fresh", "try again", "restart", "మళ్లీ ప్రయత్నించండి", "కొత్త ప్రయత్నం"]):
@@ -712,6 +728,11 @@ class MasterOrchestrator:
             wf = WorkflowType.QUIZ_GENERATION.value
             route_outcome = "routed_to_quiz"
             route_reason = "Student requested quiz generation"
+        elif has_image and visual_cls.get("is_handwritten_eval"):
+            wf = WorkflowType.EVALUATION_WITH_REMEDIATION.value
+            state["student_answer"] = msg
+            route_outcome = "routed_to_visual_evaluation"
+            route_reason = "Handwritten or visual student solution routed to multimodal evaluation"
         elif any(w in msg_lower for w in ["plan and teach", "step by step plan", "start from basics"]):
             wf = WorkflowType.COLLABORATIVE_LEARNING.value
             route_outcome = "routed_to_teaching"

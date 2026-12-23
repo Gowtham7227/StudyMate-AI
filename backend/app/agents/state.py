@@ -171,6 +171,7 @@ class AgentState(TypedDict, total=False):
     # -------------------------------------------------------------------------
     conversation_history: List[Dict[str, str]]
     image_attachment: Optional[Dict[str, Any]]
+    multimodal_context: Optional[Dict[str, Any]]
     final_response: str
     structured_content: Optional[Dict[str, Any]]
     speech_text: Optional[str]

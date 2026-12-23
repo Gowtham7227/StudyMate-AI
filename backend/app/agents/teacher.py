@@ -33,6 +33,10 @@ from backend.app.services.llm_service import (
     resolve_task_model_preference,
     supports_llm_streaming,
 )
+from backend.app.services.multimodal_service import (
+    build_compact_visual_context_summary,
+    build_multimodal_teaching_prompt_block,
+)
 from backend.app.services.speech_cleaner import clean_text_for_speech
 from backend.app.services.streaming_sentence_accumulator import (
     StreamingSentenceAccumulator,
@@ -419,11 +423,21 @@ class TeachingAgent:
 
         image_att = state.get("image_attachment")
         has_image = isinstance(image_att, dict) and bool(image_att.get("bytes")) and bool(image_att.get("mime_type"))
-        image_note = (
-            "\nMultimodal Note: The student attached a textbook/notebook photo or camera snapshot. "
-            "Read the handwritten steps, diagram, or question carefully and explain step by step.\n"
-            if has_image
+        mm_ctx = state.get("multimodal_context") if isinstance(state.get("multimodal_context"), dict) else {}
+        visual_mode = str(mm_ctx.get("visual_mode") or ("handwritten_solution" if eval_result else "textbook_question"))
+        # Avoid re-sending raw image bytes if EvaluationAgent already extracted verified visual summary this turn
+        should_send_image = has_image and not (eval_result and bool(mm_ctx.get("visual_summary")))
+        if send_summary_note := (
+            f"\nPreviously Extracted Visual Observation ({visual_mode}): {mm_ctx.get('visual_summary')}\n"
+            + (f"First Error Step Observed: {mm_ctx['first_error_step']}\n" if mm_ctx.get("first_error_step") else "")
+            if (eval_result and mm_ctx.get("visual_summary") and not should_send_image)
             else ""
+        ):
+            pass
+        image_note = (
+            build_multimodal_teaching_prompt_block(visual_mode=visual_mode, preferred_language=lang)
+            if should_send_image
+            else send_summary_note
         )
 
         if eval_result and not eval_result.get("is_correct", True):
@@ -481,6 +495,7 @@ class TeachingAgent:
                 use_streaming = (
                     stream_sink is not None
                     and supports_llm_streaming(self.llm_service)
+                    and not should_send_image
                 )
 
                 eval_fb = state.get("final_response", "") if eval_result else ""
@@ -516,8 +531,8 @@ class TeachingAgent:
                         temperature=0.4,
                         timeout=teacher_timeout,
                         preferred_model=preferred_model,
-                        image_bytes=image_att.get("bytes") if has_image else None,
-                        image_mime_type=image_att.get("mime_type") if has_image else None,
+                        image_bytes=image_att.get("bytes") if should_send_image else None,
+                        image_mime_type=image_att.get("mime_type") if should_send_image else None,
                     )
                     record_agent_llm_usage(
                         state,
@@ -528,6 +543,12 @@ class TeachingAgent:
                         streamed=False,
                     )
                     remediation_text = res.content
+                    if should_send_image and not mm_ctx.get("visual_summary"):
+                        state["multimodal_context"] = build_compact_visual_context_summary(
+                            visual_mode=visual_mode,
+                            response_text=remediation_text,
+                            topic_title=topic,
+                        )
 
                 if eval_result:
                     combined_text = f"{eval_fb}\n\n### 🧑‍🏫 ఉపాధ్యాయుడి వివరణ (Teacher's Explanation)\n{remediation_text}".strip()

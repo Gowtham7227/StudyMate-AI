@@ -569,11 +569,24 @@ def build_turn_companion_context(
             "is_stagnant": bool((raw_obj.get("stagnation_assessment") or {}).get("is_stagnant")),
         }
 
+    raw_mm = result_state.get("multimodal_context")
+    safe_mm = None
+    if isinstance(raw_mm, dict) and raw_mm.get("has_image"):
+        safe_mm = {
+            "visual_mode": raw_mm.get("visual_mode"),
+            "handwriting_legibility": raw_mm.get("handwriting_legibility"),
+            "ocr_uncertain": bool(raw_mm.get("ocr_uncertain")),
+            "clarification_needed": bool(raw_mm.get("clarification_needed")),
+            "first_error_step": raw_mm.get("first_error_step"),
+            "omitted_steps": raw_mm.get("omitted_steps") or [],
+        }
+
     return {
         "ui_mode": ui_mode,
         "active_topic_id": topic_id,
         "active_topic_name": topic_name,
         "has_image_attachment": has_image_attachment,
+        "multimodal_context": safe_mm,
         "proactive_followup": proactive_followup,
         "adaptive_recommendation": safe_rec,
         "active_goal": safe_goal,
@@ -584,13 +597,6 @@ def build_turn_companion_context(
             if isinstance(result_state.get("learning_outcome_profile"), dict)
             else None
         ),
-        "active_topic_id": topic_id,
-        "active_topic_name": topic_name,
-        "has_image_attachment": has_image_attachment,
-        "proactive_followup": proactive_followup,
-        "adaptive_recommendation": safe_rec,
-        "active_goal": safe_goal,
-        "learning_objective": safe_obj,
         "teaching_strategy": result_state.get("teaching_strategy"),
         "strategy_adapted": strategy_adapted,
         "suggested_actions": suggested_actions[:3],

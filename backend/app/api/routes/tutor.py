@@ -25,6 +25,10 @@ from backend.app.services.autonomous_goal_service import (
     get_last_teaching_strategy,
     record_last_teaching_strategy,
 )
+from backend.app.services.multimodal_service import (
+    should_persist_visual_evaluation_metrics,
+    should_persist_visual_misconception,
+)
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.learner_memory_service import LearnerMemoryService
 from backend.app.services.proactive_tutor_service import (
@@ -881,8 +885,18 @@ async def execute_tutor_turn(
     # 5. Execute LangGraph StateGraph under process-local LLM concurrency guard
     llm_service = getattr(request.app.state, "llm_service", None)
     graph = create_agent_graph(llm_service=llm_service, db_session=db)
-    async with acquire_ai_concurrency_slot("llm", max_concurrency=16, env_var="MAX_CONCURRENT_LLM_PER_WORKER"):
-        result_state = await graph.ainvoke(initial_state)
+    try:
+        async with acquire_ai_concurrency_slot("llm", max_concurrency=16, env_var="MAX_CONCURRENT_LLM_PER_WORKER"):
+            result_state = await graph.ainvoke(initial_state)
+    finally:
+        # Clear temporary in-memory binary image buffer after graph execution (never persisted)
+        initial_state["image_attachment"] = None
+        if isinstance(decoded_image, dict):
+            decoded_image.pop("bytes", None)
+            decoded_image.clear()
+            decoded_image = None
+        if isinstance(locals().get("result_state"), dict):
+            result_state["image_attachment"] = None
 
     usage_summary = summarize_llm_usage(result_state, correlation_id=req_corr_id)
     token_usage_json_str = json.dumps(usage_summary, separators=(",", ":"))
@@ -1179,12 +1193,13 @@ async def execute_tutor_turn(
                     db.add(eval_record)
                     await db.flush()
 
-                    # Phase 6.4B: Learner Misconception Engine
+                    # Phase 6.4B / Phase M: Learner Misconception Engine (only on confident evidence)
+                    eval_metrics_confident = should_persist_visual_evaluation_metrics(eval_res)
                     if not already_answered and evaluated_topic_id:
                         diag_misc = eval_res.get("misconception")
                         ev_score = float(eval_res.get("score", 0.0))
                         ev_correct = bool(eval_res.get("is_correct", False))
-                        if diag_misc and (not ev_correct or ev_score < 0.6):
+                        if should_persist_visual_misconception(eval_res) and diag_misc:
                             await LearnerMemoryService.record_or_update_misconception(
                                 db=db,
                                 student_id=current_student.id,
@@ -1192,7 +1207,7 @@ async def execute_tutor_turn(
                                 misconception_text=diag_misc,
                                 student_answer_text=req.user_message,
                             )
-                        elif ev_correct and ev_score >= 0.8:
+                        elif eval_metrics_confident and ev_correct and ev_score >= 0.8:
                             await LearnerMemoryService.resolve_misconceptions_for_topic(
                                 db=db,
                                 student_id=current_student.id,
@@ -1200,33 +1215,34 @@ async def execute_tutor_turn(
                                 resolution_evidence=f"Turn {turn_id}: Demonstrated mastery with correct answer (score={ev_score:.2f})",
                             )
 
-                    if not str(active_q.id).startswith("mock_"):
-                        active_q.status = "completed"
-                        active_q.score_percentage = float(eval_res.get("score", 0.0)) * 100.0
+                    if eval_metrics_confident:
+                        if not str(active_q.id).startswith("mock_"):
+                            active_q.status = "completed"
+                            active_q.score_percentage = float(eval_res.get("score", 0.0)) * 100.0
 
-                    # Remediation lifecycle persistence & increment
-                    is_correct = bool(eval_res.get("is_correct", False))
-                    if is_correct:
-                        # Successful demonstration: reset remediation retry counter
-                        session.remediation_count = 0
-                    else:
-                        # Failed answer: increment remediation retry count exactly once
-                        session.remediation_count += 1
-                        if session.remediation_count >= 3 and not str(active_q.id).startswith("mock_"):
-                            # Ceiling reached: stop automatic remediation follow-up questions
-                            result_state["quiz_question"] = None
-                            limit_note = (
-                                "\n\n---\n"
-                                "ℹ️ **పునశ్చరణ పరిమితి ముగిసింది (Remediation Limit Reached)**:\n"
-                                "మీరు ఈ అంశంపై గరిష్టంగా 3 పునశ్చరణ ప్రయత్నాలు పూర్తి చేసుకున్నారు. "
-                                "దయచేసి ప్రాథమిక పాఠ్యాంశాన్ని మళ్లీ పరిశీలించండి లేదా ఉపాధ్యాయుడి వివరణను రివైజ్ చేయండి. "
-                                "కొత్త అభ్యసన ప్రయత్నాన్ని ప్రారంభించడానికి సిద్ధంగా ఉన్నప్పుడు 'కొత్త ప్రయత్నం' అని చెప్పండి.\n\n"
-                                "(You have completed the maximum of 3 remediation retries for this concept. "
-                                "Please review the foundational lesson or teacher explanation. "
-                                "When ready for a fresh attempt, simply ask for a fresh attempt.)"
-                            )
-                            final_reply += limit_note
-                            result_state["final_response"] = final_reply
+                        # Remediation lifecycle persistence & increment
+                        is_correct = bool(eval_res.get("is_correct", False))
+                        if is_correct:
+                            # Successful demonstration: reset remediation retry counter
+                            session.remediation_count = 0
+                        else:
+                            # Failed answer: increment remediation retry count exactly once
+                            session.remediation_count += 1
+                            if session.remediation_count >= 3 and not str(active_q.id).startswith("mock_"):
+                                # Ceiling reached: stop automatic remediation follow-up questions
+                                result_state["quiz_question"] = None
+                                limit_note = (
+                                    "\n\n---\n"
+                                    "ℹ️ **పునశ్చరణ పరిమితి ముగిసింది (Remediation Limit Reached)**:\n"
+                                    "మీరు ఈ అంశంపై గరిష్టంగా 3 పునశ్చరణ ప్రయత్నాలు పూర్తి చేసుకున్నారు. "
+                                    "దయచేసి ప్రాథమిక పాఠ్యాంశాన్ని మళ్లీ పరిశీలించండి లేదా ఉపాధ్యాయుడి వివరణను రివైజ్ చేయండి. "
+                                    "కొత్త అభ్యసన ప్రయత్నాన్ని ప్రారంభించడానికి సిద్ధంగా ఉన్నప్పుడు 'కొత్త ప్రయత్నం' అని చెప్పండి.\n\n"
+                                    "(You have completed the maximum of 3 remediation retries for this concept. "
+                                    "Please review the foundational lesson or teacher explanation. "
+                                    "When ready for a fresh attempt, simply ask for a fresh attempt.)"
+                                )
+                                final_reply += limit_note
+                                result_state["final_response"] = final_reply
 
                 if str(active_q.id).startswith("mock_"):
                     from backend.app.services.exam_preparation_service import ExamPreparationService
@@ -1371,9 +1387,9 @@ async def execute_tutor_turn(
             fresh_q_data["quiz_id"] = new_quiz.id
 
         # 9. Cumulative Topic Mastery Update
-        # Persist updated mastery ONLY after valid evaluation and not on duplicate submission
+        # Persist updated mastery ONLY after valid, OCR-confident evaluation and not on duplicate submission
         perf_data = result_state.get("performance_analysis")
-        if eval_res and perf_data and not already_answered:
+        if eval_res and perf_data and not already_answered and should_persist_visual_evaluation_metrics(eval_res):
             # Strictly attribute mastery update to evaluated question's topic
             target_topic_id = active_q.topic_id if pending_row else (topic.id if topic else None)
 
@@ -1423,7 +1439,7 @@ async def execute_tutor_turn(
                         },
                         now=now,
                     )
-                    if eval_res.get("misconception") and (not eval_res.get("is_correct", False) or float(eval_res.get("score", 0.0)) < 0.6):
+                    if should_persist_visual_misconception(eval_res) and (not eval_res.get("is_correct", False) or float(eval_res.get("score", 0.0)) < 0.6):
                         await LearningRuntimeService.emit_and_process_event(
                             db,
                             student_id=current_student.id,
@@ -1632,10 +1648,14 @@ async def execute_tutor_turn(
         raise
 
     eff_lang = learner_prefs.get("preferred_language") or current_student.preferred_language
+    has_img_flag = bool(
+        isinstance(result_state.get("multimodal_context"), dict)
+        and result_state["multimodal_context"].get("has_image")
+    )
     companion_context = build_turn_companion_context(
         result_state,
         language=eff_lang,
-        has_image_attachment=bool(decoded_image),
+        has_image_attachment=has_img_flag,
     )
 
     return TutorTurnResponse(

@@ -165,6 +165,12 @@ class QuizAgent:
             misc_focus = f"\nTargeted Diagnostic Focus (test student's understanding against known misconception): {focus_concept}\n"
         adaptive_note = adaptive_rec.get("internal_explanation", "")
         personal_ctx = format_personal_teacher_context(state, "quiz_agent")
+        mm_ctx = state.get("multimodal_context") if isinstance(state.get("multimodal_context"), dict) else {}
+        visual_quiz_note = (
+            f"\nRecent Visual Learning Context ({mm_ctx.get('visual_mode', 'image')}): {mm_ctx.get('visual_summary')}\n"
+            if mm_ctx.get("visual_summary")
+            else ""
+        )
         transfer_instruction = (
             "\nAssessment Focus: Design an unfamiliar real-world application or reasoning problem "
             "(why/how/predict) within this syllabus topic so memorized recall alone is insufficient.\n"
@@ -182,6 +188,7 @@ class QuizAgent:
             f"Language: {lang}.\n"
             f"{transfer_instruction}"
             f"{misc_focus}"
+            f"{visual_quiz_note}"
             f"{personal_ctx}\n"
             "Format the question with LaTeX math ($...$) if it contains equations. "
             "Provide natural speech text for voice synthesis without raw LaTeX."

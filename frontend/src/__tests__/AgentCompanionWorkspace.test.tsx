@@ -19,6 +19,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
     const briefSpy = vi.spyOn(api, 'getTutorCompanionBrief');
 
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     expect(screen.getByTestId('agent-companion-workspace')).toBeInTheDocument();
     expect(screen.getByTestId('proactive-tutor-banner')).toBeInTheDocument();
@@ -110,6 +111,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
     });
 
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     await waitFor(() => {
       expect(screen.getByTestId('pending-quiz-pill')).toBeInTheDocument();
@@ -160,6 +162,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
 
   it('supports textbook/camera image attachment checks and rejects oversized files cleanly', async () => {
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     const fileInput = screen.getByTestId('image-upload-input') as HTMLInputElement;
     const hugeBytes = new Uint8Array(4 * 1024 * 1024 + 10);
@@ -175,6 +178,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
 
   it('switches cleanly between English and Telugu companion chrome', () => {
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     // Demo student defaults to te-IN -> switch to English and verify, then back to Telugu
     fireEvent.click(screen.getByTestId('companion-lang-en'));
@@ -188,6 +192,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
     vi.spyOn(api, 'executeTutorTurn').mockRejectedValueOnce(new Error('Temporary tutor outage'));
 
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
     fireEvent.change(screen.getByTestId('companion-text-input'), {
       target: { value: 'Explain Newton laws' },
     });
@@ -284,6 +289,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
     });
 
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     await waitFor(() => {
       expect(screen.getByTestId('companion-goal-strip')).toBeInTheDocument();
@@ -380,6 +386,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
     });
 
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     await waitFor(() => {
       expect(screen.getByTestId('proactive-tasks-strip')).toBeInTheDocument();
@@ -474,6 +481,7 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
     });
 
     render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
 
     await waitFor(() => {
       const strip = screen.getByTestId('companion-continuity-strip');
@@ -503,5 +511,70 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
         expect.objectContaining({ token })
       );
     });
+  });
+
+  it('renders image thumbnail preview, multimodal evaluation badge, and OCR clarification notice cleanly', async () => {
+    vi.spyOn(api, 'executeTutorTurn').mockResolvedValueOnce({
+      session_id: 'sess_m_ui',
+      turn_id: 'turn_m_ui_1',
+      workflow: 'EVALUATION_WITH_REMEDIATION',
+      active_agent: 'evaluation_agent',
+      response_text: 'Step 2 looks blurry — could you upload a clearer photo?',
+      active_topic_id: 'top_math_10_quad',
+      active_topic_name: 'Quadratic Equations',
+      companion_context: {
+        ui_mode: 'remediation',
+        has_image_attachment: true,
+        multimodal_context: {
+          visual_mode: 'handwritten_solution',
+          handwriting_legibility: 'uncertain',
+          ocr_uncertain: true,
+          clarification_needed: true,
+        },
+        proactive_followup: 'Share a clearer photo or type step 2.',
+        suggested_actions: [],
+      },
+    });
+
+    render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
+
+    // Mock FileReader cleanly to test instant thumbnail preview
+    const mockFileReader = {
+      result: 'data:image/png;base64,iVBORw0KGgo=',
+      onload: null as null | (() => void),
+      readAsDataURL: vi.fn(function (this: any) {
+        this.onload?.();
+      }),
+    };
+    const origFR = (window as any).FileReader;
+    (window as any).FileReader = vi.fn().mockImplementation(function () {
+      return mockFileReader;
+    });
+
+    try {
+      const fileInput = screen.getByTestId('image-upload-input') as HTMLInputElement;
+      const validFile = new File(['png-bytes'], 'notebook_work.png', { type: 'image/png' });
+      fireEvent.change(fileInput, { target: { files: [validFile] } });
+
+      await waitFor(() => {
+        expect(screen.getByTestId('attached-image-preview')).toBeInTheDocument();
+        expect(screen.getByTestId('attached-image-thumbnail')).toBeInTheDocument();
+      });
+
+      const input = screen.getByTestId('companion-text-input');
+      fireEvent.change(input, { target: { value: 'Check my handwritten working' } });
+      fireEvent.click(screen.getByTestId('companion-text-send-btn'));
+
+      await waitFor(() => {
+        expect(screen.getByTestId('multimodal-context-badge')).toHaveTextContent(
+          'Clearer photo needed to verify handwriting'
+        );
+        expect(screen.getByTestId('multimodal-clarification-notice')).toBeInTheDocument();
+        expect(screen.getByTestId('followup-attach-photo-btn')).toBeInTheDocument();
+      });
+    } finally {
+      (window as any).FileReader = origFR;
+    }
   });
 });

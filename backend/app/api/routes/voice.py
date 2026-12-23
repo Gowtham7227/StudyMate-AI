@@ -107,6 +107,10 @@ from backend.app.agents.state import AgentState, WorkflowType
 from backend.app.services.learner_memory_service import LearnerMemoryService
 from backend.app.services.curriculum_service import CurriculumService
 from backend.app.services.llm_service import supports_llm_streaming
+from backend.app.services.multimodal_service import (
+    should_persist_visual_evaluation_metrics,
+    should_persist_visual_misconception,
+)
 from backend.app.services.speech_cleaner import (
     clean_text_for_speech,
     detect_spoken_language_mode,
@@ -1164,7 +1168,7 @@ async def commit_evaluation_and_memory_atomic(
 
                                 diag_misc = eval_res.get("misconception")
                                 if evaluated_topic_id:
-                                    if diag_misc and (not ev_correct or ev_score < 0.6):
+                                    if should_persist_visual_misconception(eval_res) and diag_misc:
                                         await LearnerMemoryService.record_or_update_misconception(
                                             db=session,
                                             student_id=student_id,
@@ -1172,7 +1176,7 @@ async def commit_evaluation_and_memory_atomic(
                                             misconception_text=diag_misc,
                                             student_answer_text=user_message,
                                         )
-                                    elif ev_correct and ev_score >= 0.8:
+                                    elif should_persist_visual_evaluation_metrics(eval_res) and ev_correct and ev_score >= 0.8:
                                         await LearnerMemoryService.resolve_misconceptions_for_topic(
                                             db=session,
                                             student_id=student_id,
@@ -1180,18 +1184,19 @@ async def commit_evaluation_and_memory_atomic(
                                             resolution_evidence=f"Voice Turn {turn_id}: Demonstrated mastery (score={ev_score:.2f})",
                                         )
 
-                                active_q.status = "completed"
-                                active_q.score_percentage = ev_score * 100.0
+                                if should_persist_visual_evaluation_metrics(eval_res):
+                                    active_q.status = "completed"
+                                    active_q.score_percentage = ev_score * 100.0
 
-                                if conv_sess:
-                                    if ev_correct:
-                                        conv_sess.remediation_count = 0
-                                    else:
-                                        conv_sess.remediation_count += 1
-                                        if conv_sess.remediation_count >= 3:
-                                            remediation_limit_reached = True
-                                    conv_sess.active_quiz_id = None
-                                    conv_sess.active_question_id = None
+                                    if conv_sess:
+                                        if ev_correct:
+                                            conv_sess.remediation_count = 0
+                                        else:
+                                            conv_sess.remediation_count += 1
+                                            if conv_sess.remediation_count >= 3:
+                                                remediation_limit_reached = True
+                                        conv_sess.active_quiz_id = None
+                                        conv_sess.active_question_id = None
                         elif explicit_topic_id:
                             topic_exists = await session.get(Topic, explicit_topic_id)
                             if topic_exists:
@@ -1215,7 +1220,7 @@ async def commit_evaluation_and_memory_atomic(
                                     )
 
                         target_topic_id = active_q.topic_id if active_q else explicit_topic_id
-                        if perf_data and not already_answered and target_topic_id:
+                        if perf_data and not already_answered and target_topic_id and should_persist_visual_evaluation_metrics(eval_res):
                             topic_row = await session.get(Topic, target_topic_id)
                             if topic_row is not None:
                                 new_mastery = float(perf_data.get("new_mastery", fallback_mastery))
