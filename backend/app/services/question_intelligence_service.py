@@ -236,9 +236,14 @@ def verify_deterministic_math_consistency(question_text: str, expected_answer: s
         return True, "insufficient_math_structure"
 
     # 1. Simple 1-variable linear equation: e.g. "Solve 2x + 4 = 10" or "Find x if 3x - 5 = 10"
-    m_lin = re.search(
-        r"(?<![A-Za-z0-9^])([+-]?\s*\d*)\s*([a-zA-Z])\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*([+-]?\d+(?:\.\d+)?)\b",
-        q,
+    # Skip multi-equation / given-value Physics assignments (e.g. "if u = -30 cm and v = 15 cm using 1/f = ...")
+    m_lin = (
+        re.search(
+            r"(?<![A-Za-z0-9^/])([+-]?\s*\d*)\s*([a-zA-Z])\s*([+-]\s*\d+(?:\.\d+)?)?\s*=\s*([+-]?\d+(?:\.\d+)?)\b",
+            q,
+        )
+        if q.count("=") == 1
+        else None
     )
     if m_lin and "^2" not in q and "²" not in q:
         coeff_raw = re.sub(r"\s+", "", m_lin.group(1) or "")
@@ -260,7 +265,7 @@ def verify_deterministic_math_consistency(question_text: str, expected_answer: s
             a_coef = Fraction(0)
             b_val = Fraction(0)
             c_val = Fraction(0)
-        if a_coef != 0:
+        if a_coef != 0 and (a_coef != 1 or b_val != 0):
             sol = (c_val - b_val) / a_coef
             ans_num = _extract_leading_number_fraction(ans)
             if ans_num is not None:
