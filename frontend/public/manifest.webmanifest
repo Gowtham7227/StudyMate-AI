@@ -1,0 +1,20 @@
+{
+  "name": "StudyMate AI — Personal Teacher",
+  "short_name": "StudyMate AI",
+  "description": "Multilingual AI Student Tutor for School and Intermediate curricula",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a",
+  "lang": "en-IN",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}

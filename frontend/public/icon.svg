@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 192 192" role="img" aria-label="StudyMate AI Icon">
+  <rect width="192" height="192" rx="36" fill="#0f172a"/>
+  <path d="M44 58h48v76H44c-6.6 0-12-5.4-12-12V70c0-6.6 5.4-12 12-12z" fill="#38bdf8" opacity="0.9"/>
+  <path d="M100 58h48c6.6 0 12 5.4 12 12v52c0 6.6-5.4 12-12 12h-48V58z" fill="#818cf8" opacity="0.95"/>
+  <circle cx="96" cy="40" r="10" fill="#fbbf24"/>
+</svg>
