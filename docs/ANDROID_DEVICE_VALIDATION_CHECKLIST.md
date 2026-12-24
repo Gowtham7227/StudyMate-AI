@@ -29,3 +29,13 @@
 | 12 | **Small-Screen Layouts (360dp)** | Inspect Composer, Math KaTeX formulas, Dashboard charts, Mock Exam timer | Zero horizontal body overflow; KaTeX blocks scroll smoothly within containers (`-webkit-overflow-scrolling: touch`) | Pending |
 | 13 | **Telugu Keyboard Input** | Type Telugu Unicode (`వర్గ సమీకరణాలు solving`) via Gboard Telugu | Gboard IME composition commits smoothly; Mixed Telugu+Tanglish search & submission preserve Unicode accurately | Pending |
 | 14 | **Long Learning Sessions** | Complete a 15-turn multi-agent session (Teach -> Quiz -> Evaluate -> Remediate -> Mock) | No visible memory leak, scroll lag, or stalled audio queue; `"Let's continue."` restores state cleanly on reopen | Pending |
+
+---
+
+## Physical Hardware Execution Log (Phase U — Human QA Sign-Off)
+
+> Fill one row per physical device tested. Do **not** log jsdom or headless Chromium runs here.
+
+| Run Date (UTC) | Device Model | Android OS Version | Browser & Version / PWA? | Network Profile Tested | Checklist #1–#14 Summary | Long-Session Turns Completed | Tester Name / Role | Hardware Result (`PASS` / `FAIL` / `PENDING`) |
+|---|---|---|---|---|---|---|---|---|
+| _Pending_ | _e.g., Redmi Note 12 / Pixel 6a_ | _e.g., Android 13 / 14_ | _e.g., Chrome Mobile 131_ | _4G / Throttled 3G / Airplane toggle_ | _14/14 Pending_ | _0 / 15_ | _Unassigned_ | **Pending Hardware Execution** |
