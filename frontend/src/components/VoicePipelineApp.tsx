@@ -5,6 +5,7 @@ import { TutorResponseView } from './TutorResponseView';
 import { StudentProgressDashboard } from './StudentProgressDashboard';
 import { CurriculumNavigator } from './CurriculumNavigator';
 import { StreamingVoiceSession } from './StreamingVoiceSession';
+import { ValidationOperationsPanel } from './ValidationOperationsPanel';
 import {
   CompanionConversationMessage,
   ContextualLearningBar,
@@ -64,7 +65,7 @@ const DEFAULT_DEMO_STUDENT: StudentProfile = {
 
 export const VoicePipelineApp: React.FC = () => {
   const [currentStep, setCurrentStep] = useState<PipelineStep>('record');
-  const [mainView, setMainView] = useState<'tutor' | 'curriculum' | 'progress'>('tutor');
+  const [mainView, setMainView] = useState<'tutor' | 'curriculum' | 'progress' | 'validation'>('tutor');
   const [activeTopicId, setActiveTopicId] = useState<string | null>(null);
   const [activeTopicTitle, setActiveTopicTitle] = useState<string | null>(null);
   const [activeSubjectName, setActiveSubjectName] = useState<string | null>(null);
@@ -655,6 +656,26 @@ export const VoicePipelineApp: React.FC = () => {
         >
           {isTeluguUi ? '📊 ప్రగతి & నైపుణ్యం' : '📊 Progress & Mastery'}
         </button>
+        <button
+          type="button"
+          data-testid="tab-validation-ops"
+          onClick={() => setMainView('validation')}
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: '0.4rem',
+            padding: '0.5rem 0.9rem',
+            borderRadius: 'var(--radius-md)',
+            border: 'none',
+            background: mainView === 'validation' ? 'var(--primary)' : 'transparent',
+            color: mainView === 'validation' ? '#ffffff' : 'var(--text-muted)',
+            fontWeight: 700,
+            cursor: 'pointer',
+            fontSize: '0.85rem',
+          }}
+        >
+          {isTeluguUi ? '🧪 ధృవీకరణ ఆప్స్' : '🧪 Validation Ops'}
+        </button>
       </nav>
 
       {/* Active Syllabus Topic Banner */}
@@ -761,6 +782,13 @@ export const VoicePipelineApp: React.FC = () => {
             setRawTranscript(`Quiz me on ${topicTitle}.`);
             setCurrentStep('review');
           }}
+        />
+      ) : mainView === 'validation' ? (
+        <ValidationOperationsPanel
+          auth={{ token: authToken, csrfToken }}
+          isAuthenticated={isAuthenticated}
+          isTeluguUi={isTeluguUi}
+          onBackToTutor={() => setMainView('tutor')}
         />
       ) : (
         <div className="companion-shell" data-testid="agent-companion-workspace">

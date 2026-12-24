@@ -1813,3 +1813,55 @@ export async function updateTutorPreferences(
   }
   return response.json();
 }
+
+export type ValidationCategoryState = 'Verified' | 'Partially verified' | 'Pending' | 'Failed';
+
+export interface ValidationEvidenceItem {
+  evidence_id: string;
+  category: string;
+  requirement: string;
+  status: ValidationCategoryState;
+  evidence_reference: string;
+  verified_at_utc?: string | null;
+  reviewer_or_tester?: string | null;
+  blocker_priority: string;
+  revalidation_required: boolean;
+}
+
+export interface ValidationBlockerItem {
+  priority: string;
+  id: string;
+  area: string;
+  description: string;
+}
+
+export interface ValidationDashboardResponse {
+  generated_at_utc: string;
+  overall_release_status: string;
+  manual_override_permitted: boolean;
+  ready_for_production_deployment: boolean;
+  causal_claim_prohibited: boolean;
+  evidence_items: ValidationEvidenceItem[];
+  summary_counts: Record<ValidationCategoryState, number>;
+  expired_educator_evidence_count?: number;
+  release_blockers: ValidationBlockerItem[];
+}
+
+export async function getValidationDashboard(
+  auth?: StudentAuthContext
+): Promise<ValidationDashboardResponse> {
+  const response = await fetchWithAuth(`${BASE_URL}/validation/dashboard`, {
+    method: 'GET',
+    auth,
+    isJson: true,
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const errJson = await response.json();
+      detail = errJson.detail || detail;
+    } catch {}
+    throw new ApiError(response.status, detail);
+  }
+  return response.json();
+}

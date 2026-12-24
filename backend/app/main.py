@@ -40,6 +40,7 @@ from backend.app.api.routes import (
     tutor_router,
     progress_router,
     voice_router,
+    validation_router,
 )
 from backend.app.services.llm_service import GeminiAdapter, get_llm_adapter
 from backend.app.services.tts_service import GnaniTimbreAdapter
@@ -361,6 +362,7 @@ def create_app() -> FastAPI:
     app.include_router(voice_router, prefix=api_prefix)
     app.include_router(tutor_router, prefix=api_prefix)
     app.include_router(progress_router, prefix=api_prefix)
+    app.include_router(validation_router, prefix=api_prefix)
 
     @app.get(f"{api_prefix}/health", tags=["Health"])
     async def health_check():
