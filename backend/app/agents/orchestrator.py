@@ -68,7 +68,7 @@ STUDY_PLAN_TELUGU = ["షెడ్యూల్", "టైమ్‌టేబుల
 
 QUIZ_REGEX = re.compile(
     r"\b(quiz|test\s+me|(?:give|ask)\s+(?:me\s+)?(?:some\s+|a\s+|practice\s+)?questions?|practice\s+questions?|start\s+quiz"
-    r"|(?:give|start|take|conduct|run)\s+(?:me\s+)?(?:a\s+|an\s+)?[\w\s,-]{0,45}?\btest)\b",
+    r"|(?:give|ask|start|take|conduct|run)\s+(?:me\s+)?(?:a\s+|an\s+)?[\w\s,-]{0,55}?\b(?:test|questions?))\b",
     re.IGNORECASE
 )
 QUIZ_TELUGU = ["క్విజ్", "నన్ను పరీక్షించండి", "ప్రశ్న అడగండి", "టెస్ట్ చేయండి"]
@@ -325,6 +325,8 @@ class MasterOrchestrator:
                         "source_board": topic_obj.source.board_or_state if topic_obj.source else None,
                         "textbook_edition": topic_obj.source.textbook_edition if topic_obj.source else None,
                     }
+                    # Reset board_curriculum_context so it re-resolves against the restored topic
+                    state["board_curriculum_context"] = None
                     # Re-hydrate profile & memory scoped to the restored topic
                     await self._hydrate_knowledge_profile(state)
                     await self._hydrate_goal_and_memory(state, continuity_context=cont)

@@ -1457,37 +1457,40 @@ async def execute_tutor_turn(
                 is_fresh_quiz = True
 
         if is_fresh_quiz and fresh_q_data:
-            new_quiz_id = f"quiz_{uuid.uuid4().hex[:12]}"
-            new_quiz = Quiz(
-                id=new_quiz_id,
-                session_id=session.id,
-                student_id=current_student.id,
-                topic_id=topic.id if topic else None,
-                difficulty=fresh_q_data.get("difficulty", "medium"),
-                score_percentage=0.0,
-                status="in_progress",
-                created_at=now,
-            )
-            db.add(new_quiz)
+            new_qq_id: Optional[str] = None
+            new_quiz_id: Optional[str] = None
+            if topic is not None:
+                new_quiz_id = f"quiz_{uuid.uuid4().hex[:12]}"
+                new_quiz = Quiz(
+                    id=new_quiz_id,
+                    session_id=session.id,
+                    student_id=current_student.id,
+                    topic_id=topic.id,
+                    difficulty=fresh_q_data.get("difficulty", "medium"),
+                    score_percentage=0.0,
+                    status="in_progress",
+                    created_at=now,
+                )
+                db.add(new_quiz)
 
-            new_qq_id = f"qq_{uuid.uuid4().hex[:12]}"
-            new_qq = QuizQuestion(
-                id=new_qq_id,
-                quiz_id=new_quiz.id,
-                student_id=current_student.id,
-                question_text=fresh_q_data.get("question_text", ""),
-                expected_answer=fresh_q_data.get("expected_answer", ""),
-                hint=fresh_q_data.get("hint", ""),
-                difficulty=fresh_q_data.get("difficulty", "medium"),
-            )
-            db.add(new_qq)
+                new_qq_id = f"qq_{uuid.uuid4().hex[:12]}"
+                new_qq = QuizQuestion(
+                    id=new_qq_id,
+                    quiz_id=new_quiz.id,
+                    student_id=current_student.id,
+                    question_text=fresh_q_data.get("question_text", ""),
+                    expected_answer=fresh_q_data.get("expected_answer", ""),
+                    hint=fresh_q_data.get("hint", ""),
+                    difficulty=fresh_q_data.get("difficulty", "medium"),
+                )
+                db.add(new_qq)
 
-            session.active_quiz_id = new_quiz.id
-            session.active_question_id = new_qq.id
+                session.active_quiz_id = new_quiz.id
+                session.active_question_id = new_qq.id
 
-            # Inject IDs into response object
-            fresh_q_data["id"] = new_qq_id
-            fresh_q_data["quiz_id"] = new_quiz.id
+                # Inject IDs into response object
+                fresh_q_data["id"] = new_qq_id
+                fresh_q_data["quiz_id"] = new_quiz.id
 
             # Phase R: Persist student-scoped question provenance & assessment blueprint
             try:
@@ -1505,16 +1508,16 @@ async def execute_tutor_turn(
                 await QuestionProvenanceService.record_provenance(
                     db,
                     student_id=current_student.id,
-                    question_text=new_qq.question_text,
-                    question_id=new_qq.id,
-                    quiz_id=new_quiz.id,
+                    question_text=fresh_q_data.get("question_text", ""),
+                    question_id=new_qq_id,
+                    quiz_id=new_quiz_id,
                     blueprint_id=bp_id,
                     document_id=bp_dict.get("source_document_id") if isinstance(bp_dict, dict) else None,
-                    topic_id=new_quiz.topic_id,
+                    topic_id=topic.id if topic else None,
                     origin_type=str(fresh_q_data.get("origin_type") or "generated_llm"),
                     question_format=str(fresh_q_data.get("question_format") or "short_answer"),
                     cognitive_level=str(fresh_q_data.get("cognitive_level") or "understand"),
-                    difficulty=str(fresh_q_data.get("difficulty") or new_quiz.difficulty),
+                    difficulty=str(fresh_q_data.get("difficulty") or "medium"),
                     quality_report=fresh_q_data.get("quality_report") or result_state.get("question_quality_audit"),
                     provenance_version=1,
                     reuse_eligible=True,

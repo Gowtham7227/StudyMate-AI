@@ -756,4 +756,76 @@ describe('Phase D — Agent-First AI Companion Workspace', () => {
       expect(screen.getByText('Recovered seamlessly with your question and formula.')).toBeInTheDocument();
     });
   });
+
+  it('supports Phase S continuity resume action, Telugu localization toggle, and accessible composer controls', async () => {
+    const token = makeValidJwt('std_phase_s_ui');
+    localStorage.setItem('tutor_access_token', token);
+    localStorage.setItem('tutor_csrf_token', 'csrf_s_ui');
+    localStorage.setItem(
+      'tutor_student_profile',
+      JSON.stringify({
+        id: 'std_phase_s_ui',
+        nickname: 'Lakshmi',
+        educationLevel: 'school',
+        gradeOrYear: 10,
+        preferredLanguage: 'en-IN',
+      })
+    );
+
+    vi.spyOn(api, 'getTutorCompanionBrief').mockResolvedValueOnce({
+      student_id: 'std_phase_s_ui',
+      student_nickname: 'Lakshmi',
+      preferred_language: 'en-IN',
+      greeting: 'Welcome back, Lakshmi!',
+      continuity_summary: {
+        last_learned_topic: 'Quadratic Equations',
+        attention_concept: 'Discriminant sign checks',
+        helpful_strategy_label: 'Worked Example',
+        continue_prompt: "Let's continue.",
+      },
+      proactive_action: {
+        action_type: 'review_topic',
+        topic_id: 'top_math_10_quad',
+        topic_title: 'Quadratic Equations',
+        recommended_difficulty: 'easy',
+      },
+    } as any);
+
+    const turnSpy = vi.spyOn(api, 'executeTutorTurn').mockResolvedValueOnce({
+      session_id: 'sess_s_ui',
+      turn_id: 'turn_s_ui_1',
+      workflow: 'DIRECT_TEACHING',
+      active_agent: 'teaching_agent',
+      response_text: 'Continuing Quadratic Equations with step-by-step worked examples.',
+      active_topic_id: 'top_math_10_quad',
+      active_topic_name: 'Quadratic Equations',
+      companion_context: { ui_mode: 'explanation', suggested_actions: [] },
+    });
+
+    render(<VoicePipelineApp />);
+    fireEvent.click(screen.getByTestId('companion-lang-en'));
+
+    await waitFor(() => {
+      expect(screen.getByTestId('companion-continuity-strip')).toBeInTheDocument();
+      expect(screen.getByTestId('continuity-resume-btn')).toBeInTheDocument();
+    });
+
+    expect(screen.getByTestId('companion-text-input')).toBeInTheDocument();
+    expect(screen.getByTestId('companion-text-send-btn')).toHaveAccessibleName();
+
+    fireEvent.click(screen.getByTestId('continuity-resume-btn'));
+    await waitFor(() => {
+      expect(turnSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ user_message: "Let's continue." }),
+        expect.anything()
+      );
+      expect(
+        screen.getByText('Continuing Quadratic Equations with step-by-step worked examples.')
+      ).toBeInTheDocument();
+    });
+
+    // Switch companion language toggle to Telugu
+    fireEvent.click(screen.getByTestId('companion-lang-te'));
+    expect(screen.getByTestId('companion-continuity-strip')).toHaveTextContent('కొనసాగిద్దాం');
+  });
 });

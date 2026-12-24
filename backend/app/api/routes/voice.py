@@ -1387,6 +1387,29 @@ async def commit_generated_quiz_atomic(
                     session.add(new_qq)
                     conv_sess.active_quiz_id = new_quiz_id
                     conv_sess.active_question_id = new_qq_id
+                    if topic_row.chapter_title:
+                        conv_sess.active_topic = topic_row.chapter_title
+
+                    # Phase R + S integration: record question provenance for voice quizzes too
+                    from backend.app.services.question_intelligence_service import (
+                        QuestionProvenanceService,
+                    )
+
+                    await QuestionProvenanceService.record_provenance(
+                        session,
+                        student_id=student_id,
+                        question_text=new_qq.question_text,
+                        question_id=new_qq.id,
+                        quiz_id=new_quiz.id,
+                        topic_id=topic_id,
+                        origin_type=str(quiz_question_data.get("origin_type") or "generated_llm"),
+                        question_format=str(quiz_question_data.get("question_format") or "short_answer"),
+                        cognitive_level=str(quiz_question_data.get("cognitive_level") or "understand"),
+                        difficulty=str(quiz_question_data.get("difficulty") or new_quiz.difficulty),
+                        quality_report=quiz_question_data.get("quality_report"),
+                        provenance_version=1,
+                        reuse_eligible=True,
+                    )
                     return {"id": new_qq_id, "quiz_id": new_quiz_id}
         except OperationalError as op_err:
             if not _is_transient_lock_error(op_err) or attempt == 2:

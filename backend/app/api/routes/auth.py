@@ -216,7 +216,8 @@ async def register_student(
     validate_extension_fallback_request(request, is_extension_fallback=is_extension_fallback, require_csrf=False)
     level = req.education_level.lower().strip()
     grade = req.grade_or_year
-    stream = req.group_stream.upper().strip() if req.group_stream else None
+    raw_stream = req.group_stream.strip().upper() if req.group_stream else None
+    stream = "BiPC" if raw_stream == "BIPC" else raw_stream
 
     # Validate tier rules matching SQLite compound constraint
     if level == "school":
