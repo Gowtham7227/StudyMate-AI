@@ -23,6 +23,24 @@ VERIFIED_SOURCES = [
         "document_ref": "ISBN 978-81-7450-492-0",
     },
     {
+        "id": "src_scert_ap_2026",
+        "board_or_state": "Andhra Pradesh SCERT / Department of School Education",
+        "academic_year": "2026-2027",
+        "textbook_title": "AP SCERT Bilingual School Textbooks & Syllabus (Classes 1-10)",
+        "textbook_edition": "2026-2027 Official Portal Catalogue",
+        "publication_source": "State Council of Educational Research and Training, Andhra Pradesh",
+        "document_ref": "AP-SCERT-2026-CAT",
+    },
+    {
+        "id": "src_bieap_inter_2026",
+        "board_or_state": "Andhra Pradesh Board of Intermediate Education (BIEAP)",
+        "academic_year": "2026-2027",
+        "textbook_title": "BIEAP Intermediate First & Second Year (MPC & BiPC) Syllabus Portal",
+        "textbook_edition": "2026-2027 Official Portal Catalogue",
+        "publication_source": "Board of Intermediate Education, Andhra Pradesh",
+        "document_ref": "BIEAP-2026-CAT",
+    },
+    {
         "id": "src_scert_telangana_2024",
         "board_or_state": "SCERT Telangana",
         "academic_year": "2024-2025",
@@ -30,6 +48,24 @@ VERIFIED_SOURCES = [
         "textbook_edition": "2024 Edition",
         "publication_source": "Government of Telangana Department of Education",
         "document_ref": "SCERT-TS-2024-CAT",
+    },
+    {
+        "id": "src_scert_telangana_2026",
+        "board_or_state": "SCERT Telangana",
+        "academic_year": "2026-2027",
+        "textbook_title": "SCERT Telangana School Portal (Classes 1-10 — Pending Official PDF Ingestion)",
+        "textbook_edition": "2026-2027 Official Portal Discovery",
+        "publication_source": "State Council of Educational Research and Training, Telangana",
+        "document_ref": "TS-SCERT-2026-PENDING",
+    },
+    {
+        "id": "src_tgbie_inter_2026",
+        "board_or_state": "Telangana Board of Intermediate Education (TGBIE)",
+        "academic_year": "2026-2027",
+        "textbook_title": "TGBIE Intermediate First & Second Year (Future Scope — Pending Ingestion)",
+        "textbook_edition": "2026-2027 Future Scope Catalogue",
+        "publication_source": "Telangana Board of Intermediate Education (TGBIE)",
+        "document_ref": "TGBIE-2026-PENDING",
     },
     {
         "id": "src_telugu_akademi_inter_2024",
@@ -41,6 +77,21 @@ VERIFIED_SOURCES = [
         "document_ref": "TEL-AKAD-INTER-2024",
     },
 ]
+
+# Legacy provenance review annotations: questionable pre-Phase-Z source combinations are
+# explicitly flagged for human/ingestion review rather than falsely state-certified or silently deleted.
+LEGACY_PROVENANCE_REVIEW_FLAGS = {
+    "src_telugu_akademi_inter_2024": {
+        "flag": "combined_ap_ts_source_needs_board_separation",
+        "reason": "Legacy Telugu Akademi source combines TSBIE and BIEAP into one identifier; keep for history only and use src_bieap_inter_2026 / src_tgbie_inter_2026 going forward.",
+        "requires_provenance_review": True,
+    },
+    "ncert_primary_with_telangana_translation": {
+        "flag": "ncert_english_with_telangana_translation_stub_needs_state_verification",
+        "reason": "Legacy school topics pair NCERT primary English source with SCERT Telangana Telugu translation stub; requires state-specific AP SCERT vs TS SCERT official verification.",
+        "requires_provenance_review": True,
+    },
+}
 
 VERIFIED_SUBJECTS = [
     # School Subjects (Classes 1 to 10)

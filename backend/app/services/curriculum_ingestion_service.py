@@ -55,9 +55,11 @@ MAX_DOCUMENT_BYTES = 25 * 1024 * 1024  # 25 MB safety bound
 
 OFFICIAL_ALLOWED_HOSTS: Dict[str, Tuple[str, ...]] = {
     "ap_ssc": ("cse.ap.gov.in", "scert.ap.gov.in"),
+    "ts_ssc": ("scert.telangana.gov.in",),
     "cbse": ("cbseacademic.nic.in", "cbse.gov.in", "ncert.nic.in"),
     "cisce": ("cisce.ac", "www.cisce.org", "cisce.org"),
     "ap_intermediate": ("bieap.apcfss.in", "bie.ap.gov.in"),
+    "ts_intermediate": ("tgbie.cgg.gov.in", "tsbie.cgg.gov.in"),
 }
 
 _SENSITIVE_PATH_RE = re.compile(r"(?:[A-Za-z]:\\|/(?:home|Users|var|etc|tmp)/)[^\s,;\"']+")
@@ -90,6 +92,10 @@ class DiscoveredSource:
     official_url: str
     publication_date: Optional[str] = None
     is_official_domain: bool = False
+    document_format: str = "portal_index"
+    discovery_timestamp: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    availability: str = "portal_declared"
+    extraction_readiness: str = "awaiting_pdf_discovery"
 
 
 class OfficialSourceDiscovery:
@@ -121,6 +127,7 @@ class OfficialSourceDiscovery:
     ) -> List[DiscoveredSource]:
         """Generate structured discovery entries covering boards, classes, streams, and subjects."""
         items: List[DiscoveredSource] = []
+        now_iso = datetime.now(timezone.utc).isoformat()
         target_boards = (
             [board_code] if (board_code and board_code in BOARD_REGISTRY) else list(BOARD_REGISTRY.keys())
         )
@@ -128,6 +135,7 @@ class OfficialSourceDiscovery:
             meta = BOARD_REGISTRY[b_code]
             portal_url = meta["official_url"]
             is_off = cls.is_official_portal_url(b_code, portal_url)
+            is_ts_pending = b_code in ("ts_ssc", "ts_intermediate")
             for cls_num in meta["classes"]:
                 pw, _pw_lbl = derive_board_pathway(b_code, cls_num)
                 cls_lbl = format_class_label(b_code, cls_num)
@@ -150,9 +158,96 @@ class OfficialSourceDiscovery:
                                 document_title=f"{meta['board_name']} {cls_lbl}" + (f" ({st})" if st else "") + f" Curriculum ({academic_year})",
                                 official_url=portal_url,
                                 is_official_domain=is_off,
+                                document_format="html_portal_index",
+                                discovery_timestamp=now_iso,
+                                availability="portal_reachable_pending_pdf_crawl" if is_ts_pending else "portal_declared",
+                                extraction_readiness=(
+                                    "awaiting_official_pdf_ingestion" if is_ts_pending else "ready_for_portal_fetch"
+                                ),
                             )
                         )
         return items
+
+    @classmethod
+    def discover_telangana_scert_dry_run(
+        cls,
+        *,
+        portal_html: Optional[str] = None,
+        academic_year: str = CURRENT_ACADEMIC_YEAR,
+    ) -> Dict[str, Any]:
+        """
+        Phase Z4 — Dry-run discovery for Telangana SCERT (`ts_ssc`, Classes 1-10) without
+        downloading, storing, or ingesting textbook PDFs or auto-promoting verification status.
+        Parses real observed portal HTML links when supplied; never fabricates chapter URLs.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+        portal_url = OFFICIAL_PORTALS["ts_ssc"]
+        assert cls.is_official_portal_url("ts_ssc", portal_url)
+
+        observed_links: List[Dict[str, str]] = []
+        if portal_html:
+            for m in re.finditer(
+                r"""<a[^>]+href=["']([^"']+)["'][^>]*>(.*?)</a>""",
+                portal_html,
+                flags=re.IGNORECASE | re.DOTALL,
+            ):
+                href = m.group(1).strip()
+                txt = re.sub(r"<[^>]+>", " ", m.group(2))
+                txt = " ".join(txt.split())[:120]
+                if not href or href.startswith("#") or href.lower().startswith("javascript:"):
+                    continue
+                low_href = href.lower()
+                if any(tok in low_href for tok in ("academic", "calendar", "fln", "worksheet", "displaycontent", "ebook", "textbook", "syllabus")):
+                    fmt = "pdf" if low_href.endswith(".pdf") else "html_asp_portal"
+                    observed_links.append(
+                        {
+                            "href": href,
+                            "link_text": txt or "(portal navigation link)",
+                            "document_format": fmt,
+                        }
+                    )
+
+        ts_meta = BOARD_REGISTRY["ts_ssc"]
+        entries: List[Dict[str, Any]] = []
+        for cls_num in ts_meta["classes"]:
+            cls_lbl = format_class_label("ts_ssc", cls_num)
+            subjs = _subjects_for_band_helper("ts_ssc", cls_num, None)
+            for subj in subjs:
+                meds = ["te-IN"] if subj == "Telugu" else (["en-IN"] if subj == "English" else ["te-IN", "en-IN"])
+                for med in meds:
+                    entries.append(
+                        {
+                            "board_code": "ts_ssc",
+                            "official_url": portal_url,
+                            "class_or_year": cls_num,
+                            "class_label": cls_lbl,
+                            "subject": subj,
+                            "medium": med,
+                            "academic_year": academic_year,
+                            "document_format": "html_portal_index",
+                            "discovery_timestamp": now_iso,
+                            "source_title": f"SCERT Telangana {cls_lbl} {subj} ({med}) — Portal Index Discovery",
+                            "availability": "portal_listed_awaiting_textbook_crawl",
+                            "extraction_readiness": "dry_run_only_awaiting_pdf_acquisition",
+                            "verification_status": "pending_verification",
+                            "pdf_downloaded": False,
+                            "ingested": False,
+                        }
+                    )
+
+        return {
+            "board_code": "ts_ssc",
+            "portal_url": portal_url,
+            "is_official_domain": cls.is_official_portal_url("ts_ssc", portal_url),
+            "dry_run": True,
+            "pdf_downloaded": False,
+            "ingested": False,
+            "auto_promoted": False,
+            "discovery_timestamp": now_iso,
+            "total_class_subject_medium_slots": len(entries),
+            "observed_portal_links": observed_links,
+            "catalog_entries": entries,
+        }
 
 
 def _subjects_for_band_helper(board_code: str, class_or_year: int, stream_code: Optional[str]) -> List[str]:

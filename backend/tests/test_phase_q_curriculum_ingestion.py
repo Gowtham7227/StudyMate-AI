@@ -112,7 +112,14 @@ def _make_student(
 
 def test_official_discovery_and_domain_verification():
     catalog = OfficialSourceDiscovery.discover_portal_catalog()
-    assert {s.board_code for s in catalog} == {"ap_ssc", "cbse", "cisce", "ap_intermediate"}
+    assert {s.board_code for s in catalog} == {
+        "ap_ssc",
+        "ts_ssc",
+        "cbse",
+        "cisce",
+        "ap_intermediate",
+        "ts_intermediate",
+    }
     assert all(s.is_official_domain for s in catalog)
 
     assert OfficialSourceDiscovery.is_official_portal_url(

@@ -67,7 +67,7 @@ def _make_student(nickname: str = "Ananya", edu: str = "school", grade: int = 10
 def test_board_catalog_pathways_streams_and_subject_separation():
     cat = get_board_catalog()
     codes = {b["board_code"] for b in cat["boards"]}
-    assert codes == {"ap_ssc", "cbse", "cisce", "ap_intermediate"}
+    assert codes == {"ap_ssc", "ts_ssc", "cbse", "cisce", "ap_intermediate", "ts_intermediate"}
 
     # AP SSC subject evolution across primary, upper-primary, secondary
     assert "Environmental Studies (EVS)" in get_subjects_for_board_class_stream("ap_ssc", 4)
@@ -314,10 +314,11 @@ async def test_curriculum_profile_api_isolation_confirmation_and_progress_preser
                 )
                 await s.commit()
 
-            # 1. Boards catalog endpoint accessible & returns 4 boards
+            # 1. Boards catalog endpoint accessible & returns all registered boards (including Telangana)
             r_boards = await client_a.get("/api/v1/curriculum/boards")
             assert r_boards.status_code == 200
-            assert len(r_boards.json()["boards"]) == 4
+            board_codes = {b["board_code"] for b in r_boards.json()["boards"]}
+            assert board_codes == {"ap_ssc", "ts_ssc", "cbse", "cisce", "ap_intermediate", "ts_intermediate"}
 
             # 2. Initial PUT sets A to CBSE Class 12 Commerce
             r_set = await client_a.put(

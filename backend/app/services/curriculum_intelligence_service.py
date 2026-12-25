@@ -49,9 +49,11 @@ PRIOR_ACADEMIC_YEAR = "2024-2025"
 
 OFFICIAL_PORTALS: Dict[str, str] = {
     "ap_ssc": "https://cse.ap.gov.in/textBooksDownloadingPageTEBilingual",
+    "ts_ssc": "https://scert.telangana.gov.in/",
     "cbse": "https://cbseacademic.nic.in/curriculum_2027.html",
     "cisce": "https://cisce.ac/publications/",
     "ap_intermediate": "https://bieap.apcfss.in/",
+    "ts_intermediate": "https://tgbie.cgg.gov.in/",
 }
 
 BOARD_REGISTRY: Dict[str, Dict[str, Any]] = {
@@ -257,6 +259,90 @@ BOARD_REGISTRY: Dict[str, Dict[str, Any]] = {
             },
         },
     },
+    "ts_ssc": {
+        "board_code": "ts_ssc",
+        "board_name": "Telangana SSC / SCERT",
+        "jurisdiction": "Telangana",
+        "education_level": "school",
+        "classes": list(range(1, 11)),  # Classes 1..10
+        "mediums": ["te-IN", "en-IN", "bilingual"],
+        "streams_by_grade": {},
+        "official_url": OFFICIAL_PORTALS["ts_ssc"],
+        "default_academic_year": CURRENT_ACADEMIC_YEAR,
+        "academic_years": [CURRENT_ACADEMIC_YEAR, "2025-2026", PRIOR_ACADEMIC_YEAR],
+        "subjects_by_band": {
+            "ts_ssc_foundational": {
+                "grades": [1, 2],
+                "label": "TS SCERT Foundational Primary (Classes 1-2)",
+                "subjects": ["Telugu", "English", "Mathematics"],
+            },
+            "ts_ssc_preparatory": {
+                "grades": [3, 4, 5],
+                "label": "TS SCERT Primary (Classes 3-5)",
+                "subjects": ["Telugu", "English", "Mathematics", "Environmental Studies (EVS)"],
+            },
+            "ts_ssc_upper_primary": {
+                "grades": [6, 7, 8],
+                "label": "TS SCERT Upper Primary (Classes 6-8)",
+                "subjects": ["Telugu", "English", "Hindi", "Mathematics", "General Science", "Social Studies"],
+            },
+            "ts_ssc_secondary": {
+                "grades": [9, 10],
+                "label": "Telangana SSC Secondary (Classes 9-10)",
+                "subjects": [
+                    "Telugu",
+                    "English",
+                    "Hindi",
+                    "Mathematics",
+                    "Physical Science",
+                    "Biological Science",
+                    "Social Studies",
+                ],
+            },
+        },
+    },
+    "ts_intermediate": {
+        "board_code": "ts_intermediate",
+        "board_name": "Telangana Board of Intermediate Education (TGBIE)",
+        "jurisdiction": "Telangana",
+        "education_level": "intermediate",
+        "future_scope": True,
+        "classes": [1, 2],  # 1 = First Year, 2 = Second Year
+        "mediums": ["en-IN", "te-IN", "bilingual"],
+        "streams_by_grade": {
+            1: ["MPC", "BiPC"],
+            2: ["MPC", "BiPC"],
+        },
+        "official_url": OFFICIAL_PORTALS["ts_intermediate"],
+        "default_academic_year": CURRENT_ACADEMIC_YEAR,
+        "academic_years": [CURRENT_ACADEMIC_YEAR, "2025-2026", PRIOR_ACADEMIC_YEAR],
+        "subjects_by_band": {
+            "ts_inter_year1_MPC": {
+                "grades": [1],
+                "stream": "MPC",
+                "label": "TS Intermediate First Year — MPC (Future Scope)",
+                "subjects": ["Mathematics (Year 1)", "Physics (Year 1)", "Chemistry (Year 1)", "English", "Second Language (Telugu/Sanskrit/Hindi)"],
+            },
+            "ts_inter_year1_BiPC": {
+                "grades": [1],
+                "stream": "BiPC",
+                "label": "TS Intermediate First Year — BiPC (Future Scope)",
+                "subjects": ["Botany (Year 1)", "Zoology (Year 1)", "Physics (Year 1)", "Chemistry (Year 1)", "English", "Second Language (Telugu/Sanskrit/Hindi)"],
+            },
+            "ts_inter_year2_MPC": {
+                "grades": [2],
+                "stream": "MPC",
+                "label": "TS Intermediate Second Year — MPC (Future Scope)",
+                "subjects": ["Mathematics (Year 2)", "Physics (Year 2)", "Chemistry (Year 2)", "English", "Second Language (Telugu/Sanskrit/Hindi)"],
+            },
+            "ts_inter_year2_BiPC": {
+                "grades": [2],
+                "stream": "BiPC",
+                "label": "TS Intermediate Second Year — BiPC (Future Scope)",
+                "subjects": ["Botany (Year 2)", "Zoology (Year 2)", "Physics (Year 2)", "Chemistry (Year 2)", "English", "Second Language (Telugu/Sanskrit/Hindi)"],
+            },
+        },
+    },
 }
 
 # Pre-seed board-specific curriculum documents & verified entries linking existing
@@ -280,7 +366,7 @@ _PHASE_P_OFFICIAL_DOCUMENTS: List[Dict[str, Any]] = [
         "verification_status": "verified_official",
         "lifecycle_status": "current",
         "version": 2,
-        "legacy_source_id": "src_scert_telangana_2024",
+        "legacy_source_id": "src_scert_ap_2026",
     },
     {
         "id": "cdoc_ap_ssc_superseded_2024",
@@ -292,15 +378,15 @@ _PHASE_P_OFFICIAL_DOCUMENTS: List[Dict[str, Any]] = [
         "class_or_year_label": "Classes 1-10",
         "grade_num": 10,
         "stream_code": None,
-        "subject_name": "SCERT Archive (2024-2025)",
+        "subject_name": "AP SCERT Archive (2024-2025)",
         "medium": "bilingual",
-        "document_title": "AP / State SCERT 2024-2025 Syllabus Reference",
+        "document_title": "AP SCERT 2024-2025 Syllabus Reference",
         "official_url": OFFICIAL_PORTALS["ap_ssc"],
         "publication_date": "2024-06-01",
         "verification_status": "verified_official",
         "lifecycle_status": "superseded",
         "version": 1,
-        "legacy_source_id": "src_scert_telangana_2024",
+        "legacy_source_id": "src_scert_ap_2026",
     },
     {
         "id": "cdoc_cbse_current",
@@ -420,7 +506,7 @@ _PHASE_P_OFFICIAL_DOCUMENTS: List[Dict[str, Any]] = [
         "verification_status": "verified_official",
         "lifecycle_status": "current",
         "version": 1,
-        "legacy_source_id": "src_telugu_akademi_inter_2024",
+        "legacy_source_id": "src_bieap_inter_2026",
     },
     {
         "id": "cdoc_ap_inter_y2_current",
@@ -440,7 +526,47 @@ _PHASE_P_OFFICIAL_DOCUMENTS: List[Dict[str, Any]] = [
         "verification_status": "verified_official",
         "lifecycle_status": "current",
         "version": 1,
-        "legacy_source_id": "src_telugu_akademi_inter_2024",
+        "legacy_source_id": "src_bieap_inter_2026",
+    },
+    {
+        "id": "cdoc_ts_ssc_pending_2026",
+        "board_code": "ts_ssc",
+        "board_name": "Telangana SSC / SCERT",
+        "jurisdiction": "Telangana",
+        "pathway": "ts_ssc_secondary",
+        "academic_year": CURRENT_ACADEMIC_YEAR,
+        "class_or_year_label": "Classes 1-10",
+        "grade_num": 10,
+        "stream_code": None,
+        "subject_name": "Telangana SCERT School Subjects (Classes 1-10 — Pending Official PDF Ingestion)",
+        "medium": "bilingual",
+        "document_title": "SCERT Telangana Official Portal Index (Classes 1-10 — Awaiting Official Verification)",
+        "official_url": OFFICIAL_PORTALS["ts_ssc"],
+        "publication_date": None,
+        "verification_status": "pending_verification",
+        "lifecycle_status": "awaiting_verification",
+        "version": 1,
+        "legacy_source_id": "src_scert_telangana_2026",
+    },
+    {
+        "id": "cdoc_ts_inter_future_pending",
+        "board_code": "ts_intermediate",
+        "board_name": "Telangana Board of Intermediate Education (TGBIE)",
+        "jurisdiction": "Telangana",
+        "pathway": "ts_inter_year1",
+        "academic_year": CURRENT_ACADEMIC_YEAR,
+        "class_or_year_label": "First & Second Year",
+        "grade_num": 1,
+        "stream_code": "MPC",
+        "subject_name": "TGBIE Intermediate MPC & BiPC (Future Scope — Pending Official PDF Ingestion)",
+        "medium": "bilingual",
+        "document_title": "TGBIE Official Portal Reference (Future Scope — Awaiting Official Verification)",
+        "official_url": OFFICIAL_PORTALS["ts_intermediate"],
+        "publication_date": None,
+        "verification_status": "pending_verification",
+        "lifecycle_status": "awaiting_verification",
+        "version": 1,
+        "legacy_source_id": "src_tgbie_inter_2026",
     },
 ]
 
@@ -693,6 +819,15 @@ def derive_board_pathway(board_code: str, class_or_year: int) -> Tuple[str, str]
             return "ap_ssc_upper_primary", "AP SCERT Upper Primary (Classes 6-8)"
         return "ap_ssc_secondary", "AP SSC Secondary (Classes 9-10)"
 
+    if board_code == "ts_ssc":
+        if 1 <= class_or_year <= 2:
+            return "ts_ssc_foundational", "TS SCERT Foundational Primary (Classes 1-2)"
+        if 3 <= class_or_year <= 5:
+            return "ts_ssc_preparatory", "TS SCERT Primary (Classes 3-5)"
+        if 6 <= class_or_year <= 8:
+            return "ts_ssc_upper_primary", "TS SCERT Upper Primary (Classes 6-8)"
+        return "ts_ssc_secondary", "Telangana SSC Secondary (Classes 9-10)"
+
     if board_code == "cbse":
         if 1 <= class_or_year <= 5:
             return "cbse_primary", "CBSE Primary (Classes 1-5)"
@@ -714,11 +849,16 @@ def derive_board_pathway(board_code: str, class_or_year: int) -> Tuple[str, str]
             return "ap_inter_year1", "AP Intermediate First Year"
         return "ap_inter_year2", "AP Intermediate Second Year"
 
+    if board_code == "ts_intermediate":
+        if class_or_year == 1:
+            return "ts_inter_year1", "TS Intermediate First Year (TGBIE Future Scope)"
+        return "ts_inter_year2", "TS Intermediate Second Year (TGBIE Future Scope)"
+
     return f"{board_code}_general", f"{board_code.upper()}"
 
 
 def format_class_label(board_code: str, class_or_year: int) -> str:
-    if board_code == "ap_intermediate":
+    if board_code in ("ap_intermediate", "ts_intermediate"):
         return "First Year" if class_or_year == 1 else "Second Year"
     if board_code == "cisce" and class_or_year == 0:
         return "Pre-school"
@@ -831,18 +971,38 @@ def validate_curriculum_selection(
 
 async def sync_official_curriculum_registry(session: AsyncSession) -> None:
     """Idempotently populate multi-board official curriculum documents and entries."""
-    existing_docs = set(
-        (await session.execute(select(CurriculumDocument.id))).scalars().all()
-    )
+    existing_doc_rows = (
+        await session.execute(select(CurriculumDocument))
+    ).scalars().all()
+    existing_docs_by_id = {doc.id: doc for doc in existing_doc_rows}
     now = datetime.now(timezone.utc)
     for d in _PHASE_P_OFFICIAL_DOCUMENTS:
-        if d["id"] in existing_docs:
-            continue
         leg_src_id = d.get("legacy_source_id")
         if leg_src_id:
             src_exists = await session.get(CurriculumSource, leg_src_id)
             if src_exists is None:
                 leg_src_id = None
+
+        existing_doc = existing_docs_by_id.get(d["id"])
+        if existing_doc is not None:
+            # Heal pre-Phase-Z AP/TS cross-state source contamination without deleting history
+            if existing_doc.board_code == "ap_ssc" and (
+                existing_doc.legacy_source_id == "src_scert_telangana_2024"
+                or (
+                    existing_doc.legacy_source_id
+                    and "telangana" in existing_doc.legacy_source_id.lower()
+                )
+            ):
+                existing_doc.legacy_source_id = leg_src_id
+            if existing_doc.id == "cdoc_ap_ssc_superseded_2024" and existing_doc.document_title != d["document_title"]:
+                existing_doc.document_title = d["document_title"]
+            if (
+                existing_doc.board_code == "ap_intermediate"
+                and existing_doc.legacy_source_id == "src_telugu_akademi_inter_2024"
+            ):
+                existing_doc.legacy_source_id = leg_src_id
+            continue
+
         session.add(
             CurriculumDocument(
                 id=d["id"],
@@ -931,6 +1091,7 @@ def get_board_catalog() -> Dict[str, Any]:
                 "board_name": b["board_name"],
                 "jurisdiction": b["jurisdiction"],
                 "education_level": b["education_level"],
+                "future_scope": bool(b.get("future_scope", False)),
                 "default_academic_year": b["default_academic_year"],
                 "academic_years": b["academic_years"],
                 "mediums": b["mediums"],
@@ -941,7 +1102,7 @@ def get_board_catalog() -> Dict[str, Any]:
     return {
         "current_academic_year": CURRENT_ACADEMIC_YEAR,
         "boards": boards_out,
-        "extensible_future_boards": ["ts_bie"],
+        "extensible_future_boards": ["ts_intermediate"],
     }
 
 
@@ -1129,11 +1290,11 @@ async def upsert_student_curriculum_profile(
     await session.execute(stmt)
 
     # Keep base Student tier fields synchronized when compatible with chk_student_education_tier
-    if validated["board_code"] == "ap_intermediate" and validated["stream_code"] in ("MPC", "BiPC"):
+    if validated["board_code"] in ("ap_intermediate", "ts_intermediate") and validated["stream_code"] in ("MPC", "BiPC"):
         student.education_level = "intermediate"
         student.grade_or_year = validated["class_or_year"]
         student.group_stream = validated["stream_code"]
-    elif validated["board_code"] != "ap_intermediate" and 1 <= validated["class_or_year"] <= 10:
+    elif validated["board_code"] not in ("ap_intermediate", "ts_intermediate") and 1 <= validated["class_or_year"] <= 10:
         student.education_level = "school"
         student.grade_or_year = validated["class_or_year"]
         student.group_stream = None
@@ -1198,7 +1359,11 @@ def parse_curriculum_query(query: str) -> Dict[str, Any]:
 
     board_hint: Optional[str] = None
     pathway_hint: Optional[str] = None
-    if re.search(r"\b(ap\s*ssc|ap\s*scert|andhra\s*pradesh\s*ssc|scert\s*ap)\b", q_low):
+    if re.search(r"\b(tgbie|tsbie|ts\s*inter(?:mediate)?|telangana\s*inter(?:mediate)?)\b", q_low) or "తెలంగాణ ఇంటర్" in q_low:
+        board_hint = "ts_intermediate"
+    elif re.search(r"\b(ts\s*ssc|ts\s*scert|telangana\s*ssc|telangana\s*scert|scert\s*telangana|scert\s*ts)\b", q_low):
+        board_hint = "ts_ssc"
+    elif re.search(r"\b(ap\s*ssc|ap\s*scert|andhra\s*pradesh\s*ssc|scert\s*ap)\b", q_low):
         board_hint = "ap_ssc"
     elif re.search(r"\b(cbse|ncert)\b", q_low):
         board_hint = "cbse"
@@ -1260,13 +1425,15 @@ def parse_curriculum_query(query: str) -> Dict[str, Any]:
 
 def _strip_board_class_wrappers(query: str) -> str:
     cleaned = re.sub(
-        r"\b(?:ap\s*ssc|ap\s*scert|cbse|ncert|cisce|icse|isc|bieap|ap\s*inter(?:mediate)?|intermediate|inter|"
+        r"\b(?:ap\s*ssc|ap\s*scert|ts\s*ssc|ts\s*scert|telangana\s*ssc|telangana\s*scert|scert\s*telangana|scert\s*ts|"
+        r"cbse|ncert|cisce|icse|isc|bieap|tgbie|tsbie|ap\s*inter(?:mediate)?|ts\s*inter(?:mediate)?|"
+        r"telangana\s*inter(?:mediate)?|intermediate|inter|"
         r"first[-\s]?year|1st[-\s]?year|second[-\s]?year|2nd[-\s]?year|mpc|bipc|class\s*\d{1,2}|\d{1,2}(?:st|nd|rd|th)\s*class)\b",
         " ",
         query or "",
         flags=re.IGNORECASE,
     )
-    cleaned = re.sub(r"\d{1,2}వ\s*తరగతి|ఇంటర్మీడియట్|మొదటి సంవత్సరం|రెండవ సంవత్సరం", " ", cleaned)
+    cleaned = re.sub(r"\d{1,2}వ\s*తరగతి|తెలంగాణ\s*ఇంటర్|ఇంటర్మీడియట్|మొదటి సంవత్సరం|రెండవ సంవత్సరం", " ", cleaned)
     return re.sub(r"\s+", " ", cleaned).strip()
 
 
@@ -1426,8 +1593,12 @@ async def resolve_board_aware_curriculum_context(
         }
 
     # Fallback: resolve against existing verified DB topics scoped safely to StudentCurriculumProfile
+    # Never fall back to legacy NCERT stubs as verified_official for Telangana boards until official PDFs are ingested.
     base_res = None
-    if not parsed["board_hint"] or (saved_profile and parsed["board_hint"] == saved_profile.get("board_code")):
+    ts_board_pending = eff_board in ("ts_ssc", "ts_intermediate")
+    if not ts_board_pending and (
+        not parsed["board_hint"] or (saved_profile and parsed["board_hint"] == saved_profile.get("board_code"))
+    ):
         base_res = await CurriculumTopicResolver.resolve_topic(
             session=session,
             query=_strip_board_class_wrappers(query) or query,
@@ -1436,7 +1607,11 @@ async def resolve_board_aware_curriculum_context(
         )
 
     return {
-        "status": base_res.status if base_res else ("pending_verification" if cand_rows else "not_found"),
+        "status": (
+            base_res.status
+            if base_res
+            else ("pending_verification" if (cand_rows or ts_board_pending) else "not_found")
+        ),
         "source_board": eff_board or (saved_profile.get("board_code") if saved_profile else None),
         "board_name": board_meta.get("board_name") if board_meta else (saved_profile.get("board_name") if saved_profile else None),
         "academic_year": eff_ay,
@@ -1453,7 +1628,11 @@ async def resolve_board_aware_curriculum_context(
         "learning_outcomes": [],
         "verified_formulas_json": None,
         "legacy_topic_id": base_res.topic_id if (base_res and base_res.status == "resolved") else None,
-        "verification_status": "verified_official" if (base_res and base_res.status == "resolved") else "pending_verification",
+        "verification_status": (
+            "verified_official"
+            if (not ts_board_pending and base_res and base_res.status == "resolved")
+            else "pending_verification"
+        ),
         "official_url": board_meta.get("official_url"),
         "student_profile": saved_profile,
         "cross_board_override": bool(
@@ -1525,3 +1704,141 @@ def format_curriculum_grounding_context(
         )
 
     return "Verified Multi-Board Curriculum Grounding:\n" + "\n".join(lines) + "\n"
+
+
+async def audit_curriculum_provenance_isolation(session: AsyncSession) -> Dict[str, Any]:
+    """
+    Phase Z provenance audit:
+    1. Verify strict AP/TS isolation across CurriculumDocument and CurriculumSource records.
+    2. Flag questionable legacy sources/topics (e.g., NCERT English + SCERT TS translation stub,
+       or combined TSBIE/BIEAP metadata) for explicit provenance review rather than auto-certifying
+       or silently deleting curriculum history.
+    """
+    await sync_official_curriculum_registry(session)
+
+    docs = (await session.execute(select(CurriculumDocument))).scalars().all()
+    sources = {s.id: s for s in (await session.execute(select(CurriculumSource))).scalars().all()}
+    topics = (await session.execute(select(Topic))).scalars().all()
+    entries = (await session.execute(select(CurriculumEntry))).scalars().all()
+
+    contamination_errors: List[Dict[str, Any]] = []
+    flagged_legacy_records: List[Dict[str, Any]] = []
+    verified_clean_documents: List[str] = []
+
+    for doc in docs:
+        leg_id = doc.legacy_source_id or ""
+        src_obj = sources.get(leg_id) if leg_id else None
+        src_board_text = (src_obj.board_or_state if src_obj else "").lower()
+        url_low = (doc.official_url or "").lower()
+
+        is_contaminated = False
+        if doc.board_code == "ap_ssc" and (
+            "telangana" in leg_id.lower()
+            or "telangana" in src_board_text
+            or "tsbie" in src_board_text
+            or "scert.telangana.gov.in" in url_low
+        ):
+            is_contaminated = True
+            contamination_errors.append(
+                {
+                    "document_id": doc.id,
+                    "board_code": doc.board_code,
+                    "issue": "ap_ssc_references_telangana_source_or_url",
+                    "legacy_source_id": doc.legacy_source_id,
+                    "official_url": doc.official_url,
+                }
+            )
+        elif doc.board_code == "ap_intermediate" and (
+            "tgbie" in leg_id.lower()
+            or "tsbie" in leg_id.lower()
+            or "tsbie / bieap" in src_board_text
+            or "tgbie.cgg.gov.in" in url_low
+        ):
+            is_contaminated = True
+            contamination_errors.append(
+                {
+                    "document_id": doc.id,
+                    "board_code": doc.board_code,
+                    "issue": "ap_intermediate_references_telangana_or_combined_source",
+                    "legacy_source_id": doc.legacy_source_id,
+                    "official_url": doc.official_url,
+                }
+            )
+        elif doc.board_code in ("ts_ssc", "ts_intermediate") and (
+            "cse.ap.gov.in" in url_low
+            or "bieap.apcfss.in" in url_low
+            or "ap_scert" in leg_id.lower()
+            or "scert_ap" in leg_id.lower()
+            or "bieap" in leg_id.lower()
+            or "andhra pradesh" in src_board_text
+        ):
+            is_contaminated = True
+            contamination_errors.append(
+                {
+                    "document_id": doc.id,
+                    "board_code": doc.board_code,
+                    "issue": "telangana_board_references_andhra_pradesh_source_or_url",
+                    "legacy_source_id": doc.legacy_source_id,
+                    "official_url": doc.official_url,
+                }
+            )
+
+        if not is_contaminated and doc.verification_status == "verified_official":
+            verified_clean_documents.append(doc.id)
+
+    for src_id, src in sources.items():
+        if src_id == "src_telugu_akademi_inter_2024":
+            flagged_legacy_records.append(
+                {
+                    "record_type": "curriculum_source",
+                    "record_id": src.id,
+                    "board_or_state": src.board_or_state,
+                    "status": "requires_provenance_review",
+                    "reason": "combined_ap_ts_source_needs_board_separation",
+                    "auto_certified": False,
+                }
+            )
+
+    topics_by_id = {t.id: t for t in topics}
+    for t in topics:
+        if t.source_id == "src_ncert_school_2024" and t.translation_source_id == "src_scert_telangana_2024":
+            flagged_legacy_records.append(
+                {
+                    "record_type": "legacy_topic",
+                    "record_id": t.id,
+                    "chapter_title": t.chapter_title,
+                    "source_id": t.source_id,
+                    "translation_source_id": t.translation_source_id,
+                    "status": "requires_provenance_review",
+                    "reason": "ncert_english_with_telangana_translation_stub_needs_state_specific_verification",
+                    "auto_certified": False,
+                }
+            )
+
+    for e in entries:
+        if e.legacy_topic_id and e.legacy_topic_id in topics_by_id:
+            lt = topics_by_id[e.legacy_topic_id]
+            if (
+                lt.source_id == "src_ncert_school_2024"
+                and lt.translation_source_id == "src_scert_telangana_2024"
+                and e.board_code == "ap_ssc"
+            ):
+                flagged_legacy_records.append(
+                    {
+                        "record_type": "curriculum_entry",
+                        "record_id": e.id,
+                        "board_code": e.board_code,
+                        "legacy_topic_id": e.legacy_topic_id,
+                        "status": "requires_provenance_review",
+                        "reason": "ap_ssc_entry_links_legacy_ncert_telangana_stub",
+                        "auto_certified": False,
+                    }
+                )
+
+    return {
+        "clean": len(contamination_errors) == 0,
+        "contamination_errors": contamination_errors,
+        "verified_clean_documents": verified_clean_documents,
+        "flagged_legacy_records": flagged_legacy_records,
+        "flagged_count": len(flagged_legacy_records),
+    }
