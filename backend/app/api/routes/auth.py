@@ -164,6 +164,10 @@ class StudentRegisterRequest(BaseModel):
     group_stream: Optional[str] = Field(default=None, description="MPC or BiPC for intermediate, None for school")
     preferred_language: str = Field(default="te-IN")
     parent_acknowledged: bool = Field(default=False)
+    state_code: Optional[str] = Field(default=None, description="Explicit student-selected state ('andhra_pradesh' or 'telangana'); never inferred")
+    board_code: Optional[str] = Field(default=None, description="Optional explicit curriculum board code")
+    academic_year: Optional[str] = Field(default=None, max_length=20)
+    subjects: Optional[List[str]] = None
     client_mode: Optional[str] = Field(default=None, description="Set to 'extension_session_fallback' to request refresh token in response JSON")
 
 class StudentLoginRequest(BaseModel):
@@ -192,12 +196,18 @@ class AuthResponse(BaseModel):
     recovery_code: Optional[str] = None
     recovery_phrase: Optional[str] = None
     refresh_token: Optional[str] = None
+    state_code: Optional[str] = None
+    board_code: Optional[str] = None
 
     @model_serializer(mode="wrap")
     def serialize_model(self, handler):
         data = handler(self)
         if self.refresh_token is None and "refresh_token" in data:
             del data["refresh_token"]
+        if self.state_code is None and "state_code" in data:
+            del data["state_code"]
+        if self.board_code is None and "board_code" in data:
+            del data["board_code"]
         return data
 
 @router.post("/register", response_model=AuthResponse, status_code=status.HTTP_201_CREATED)
@@ -265,6 +275,50 @@ async def register_student(
         recovery_code_hash=recovery_hash,
     )
     db.add(student)
+    await db.flush()
+
+    resolved_state: Optional[str] = None
+    resolved_board: Optional[str] = None
+    if req.state_code or req.board_code:
+        from backend.app.services.curriculum_intelligence_service import (
+            upsert_student_curriculum_profile,
+        )
+        from backend.app.services.textbook_knowledge_service import (
+            SUPPORTED_STATES,
+            board_to_state_code,
+            normalize_state_code,
+            validate_state_board_pair,
+        )
+
+        try:
+            eff_state = normalize_state_code(req.state_code) if req.state_code else None
+            if req.board_code:
+                eff_board = req.board_code.strip().lower()
+                eff_state = validate_state_board_pair(eff_state, eff_board)
+            elif eff_state in SUPPORTED_STATES:
+                s_meta = SUPPORTED_STATES[eff_state]
+                eff_board = (
+                    s_meta["default_inter_board"] if level == "intermediate" else s_meta["default_school_board"]
+                )
+            else:
+                raise ValueError("Explicit board_code is required when state is not specified.")
+            prof_res = await upsert_student_curriculum_profile(
+                db,
+                student_id=student_id,
+                board_code=eff_board,
+                state_code=eff_state,
+                academic_year=req.academic_year,
+                class_or_year=grade,
+                stream_code=stream,
+                subjects=req.subjects,
+                medium=req.preferred_language,
+            )
+            prof = prof_res.get("profile") or {}
+            resolved_state = prof.get("state_code") or board_to_state_code(eff_board)
+            resolved_board = prof.get("board_code") or eff_board
+        except ValueError as exc:
+            await db.rollback()
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     # 3. Create initial Refresh Token
     family_id = f"fam_{uuid.uuid4().hex}"
@@ -305,6 +359,8 @@ async def register_student(
         recovery_phrase=recovery_code,
         csrf_token=signed_csrf,
         refresh_token=raw_refresh if is_extension_fallback else None,
+        state_code=resolved_state,
+        board_code=resolved_board,
     )
 
 @router.post("/login", response_model=AuthResponse)

@@ -1241,6 +1241,41 @@ class MasterOrchestrator:
             except Exception:
                 pass
 
+        # Phase AA: Selective, curriculum-isolated textbook passage retrieval (skipped for casual/unrelated chat)
+        if self.db_session and state.get("textbook_passages") is None:
+            try:
+                from backend.app.services.textbook_knowledge_service import (
+                    TextbookRetrievalService,
+                    board_to_state_code,
+                    should_retrieve_textbook_passages,
+                )
+
+                bc = state.get("board_curriculum_context")
+                q_str = str(state.get("user_message") or state.get("user_query") or state.get("active_topic_name") or "").strip()
+                wf_low = str(state.get("workflow") or "").lower()
+                if should_retrieve_textbook_passages(
+                    query=q_str,
+                    workflow=wf_low,
+                    board_curriculum_context=bc if isinstance(bc, dict) else None,
+                ) and isinstance(bc, dict) and bc.get("source_board"):
+                    b_c = str(bc["source_board"])
+                    state["textbook_passages"] = await TextbookRetrievalService.retrieve_passages(
+                        self.db_session,
+                        query=q_str,
+                        board_code=b_c,
+                        state_code=board_to_state_code(b_c),
+                        grade_num=bc.get("class_or_year"),
+                        stream_code=bc.get("stream_code"),
+                        subject_name=bc.get("subject_name"),
+                        medium=bc.get("medium"),
+                        top_k=3,
+                        verified_only=True,
+                    )
+                else:
+                    state["textbook_passages"] = []
+            except Exception:
+                state["textbook_passages"] = []
+
         if (
             self.db_session
             and student_id

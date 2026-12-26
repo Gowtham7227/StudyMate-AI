@@ -61,6 +61,7 @@ def require_curriculum_admin(
 
 class StudentCurriculumProfileUpdateRequest(BaseModel):
     board_code: str = Field(..., min_length=2, max_length=40)
+    state_code: Optional[str] = Field(default=None, max_length=40)
     academic_year: Optional[str] = Field(default=None, max_length=20)
     class_or_year: int = Field(..., ge=0, le=12)
     stream_code: Optional[str] = Field(default=None, max_length=30)
@@ -121,6 +122,7 @@ async def update_my_curriculum_profile(
             db,
             student_id=current_student.id,
             board_code=req.board_code,
+            state_code=req.state_code,
             academic_year=req.academic_year,
             class_or_year=req.class_or_year,
             stream_code=req.stream_code,
@@ -133,6 +135,73 @@ async def update_my_curriculum_profile(
         return res
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
+
+
+@router.get("/manifest")
+async def get_official_textbook_manifest(
+    state_code: Optional[str] = None,
+    board_code: Optional[str] = None,
+    class_or_year: Optional[int] = None,
+    downloadable_only: bool = False,
+    _current_student: Student = Depends(get_current_student),
+) -> Dict[str, Any]:
+    """Return observed official AP/TS textbook discovery metadata without inventing links."""
+    from backend.app.services.textbook_knowledge_service import OfficialTextbookCatalog
+
+    try:
+        items = OfficialTextbookCatalog.list_manifest(
+            state_code=state_code,
+            board_code=board_code,
+            class_or_year=class_or_year,
+            downloadable_only=downloadable_only,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
+    return {"total": len(items), "items": items}
+
+
+@router.get("/passages/search")
+async def search_verified_textbook_passages(
+    q: str,
+    subject: Optional[str] = None,
+    chapter_number: Optional[int] = None,
+    top_k: int = 3,
+    current_student: Student = Depends(get_current_student),
+    db: AsyncSession = Depends(get_db),
+) -> Dict[str, Any]:
+    """
+    Search strictly verified official textbook passages scoped exclusively to the
+    authenticated student's configured state, board, class/year, and stream.
+    Unverified, rejected, superseded, and cross-state passages are never returned.
+    """
+    from backend.app.services.textbook_knowledge_service import (
+        TextbookRetrievalService,
+        board_to_state_code,
+    )
+
+    profile = await get_student_curriculum_profile(db, student_id=current_student.id)
+    b_code = profile["board_code"]
+    passages = await TextbookRetrievalService.retrieve_passages(
+        db,
+        query=q,
+        board_code=b_code,
+        state_code=profile.get("state_code") or board_to_state_code(b_code),
+        grade_num=profile["class_or_year"],
+        stream_code=profile.get("stream_code"),
+        subject_name=subject,
+        chapter_number=chapter_number,
+        medium=profile.get("medium"),
+        top_k=max(1, min(top_k, 8)),
+        verified_only=True,
+    )
+    return {
+        "student_id": current_student.id,
+        "state_code": profile.get("state_code") or board_to_state_code(b_code),
+        "board_code": b_code,
+        "class_or_year": profile["class_or_year"],
+        "total": len(passages),
+        "passages": passages,
+    }
 
 @router.get("/my-curriculum")
 async def get_my_curriculum(

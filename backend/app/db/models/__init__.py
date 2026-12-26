@@ -17,6 +17,7 @@ from backend.app.db.models.curriculum_registry import (
     CurriculumIngestionRecord,
     CurriculumVersionDiff,
     StudentCurriculumProfile,
+    TextbookPassage,
 )
 from backend.app.db.models.question_intelligence import (
     AssessmentBlueprint,
@@ -56,6 +57,7 @@ __all__ = [
     "CurriculumIngestionRecord",
     "CurriculumVersionDiff",
     "StudentCurriculumProfile",
+    "TextbookPassage",
     "AssessmentBlueprint",
     "QuestionProvenanceRecord",
 ]

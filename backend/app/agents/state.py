@@ -71,6 +71,7 @@ class AgentState(TypedDict, total=False):
     curriculum_resolution_status: Optional[str]
     curriculum_context: Optional[Dict[str, Any]]
     board_curriculum_context: Optional[Dict[str, Any]]
+    textbook_passages: Optional[List[Dict[str, Any]]]
     active_topic_id: Optional[str]  # Preserved
     active_topic_name: Optional[str]  # Preserved
     verified_formulas_json: Optional[str]  # Preserved

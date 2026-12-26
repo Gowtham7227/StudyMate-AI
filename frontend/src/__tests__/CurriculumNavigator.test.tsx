@@ -405,4 +405,89 @@ describe('CurriculumNavigator Component', () => {
       expect(pill).toHaveTextContent('4 verified • 2 pending');
     });
   });
+
+  it('filters boards cleanly by explicit Telangana state selection without mutating AP records', async () => {
+    vi.spyOn(api, 'getMyCurriculum').mockResolvedValueOnce(MOCK_CURRICULUM);
+    vi.spyOn(api, 'getSupportedBoards').mockResolvedValueOnce({
+      current_academic_year: '2026-2027',
+      boards: [
+        {
+          board_code: 'ap_ssc',
+          board_name: 'Andhra Pradesh SSC / SCERT',
+          jurisdiction: 'Andhra Pradesh',
+          state_code: 'andhra_pradesh',
+          education_level: 'school',
+          default_academic_year: '2026-2027',
+          academic_years: ['2026-2027'],
+          mediums: ['te-IN', 'en-IN'],
+          official_url: 'https://cse.ap.gov.in/textBooksDownloadingPageTEBilingual',
+          class_options: [
+            {
+              class_or_year: 10,
+              class_label: 'Class 10',
+              pathway: 'ap_ssc_secondary',
+              pathway_label: 'AP SSC Secondary (Classes 9-10)',
+              stream_code: null,
+              subjects: ['Mathematics', 'Physical Science'],
+            },
+          ],
+        },
+        {
+          board_code: 'ts_ssc',
+          board_name: 'Telangana SSC / SCERT',
+          jurisdiction: 'Telangana',
+          state_code: 'telangana',
+          education_level: 'school',
+          default_academic_year: '2026-2027',
+          academic_years: ['2026-2027'],
+          mediums: ['te-IN', 'en-IN'],
+          official_url: 'https://scert.telangana.gov.in/',
+          class_options: [
+            {
+              class_or_year: 10,
+              class_label: 'Class 10',
+              pathway: 'ts_ssc_secondary',
+              pathway_label: 'Telangana SSC Secondary (Classes 9-10)',
+              stream_code: null,
+              subjects: ['Telugu', 'Mathematics', 'Physical Science', 'Biological Science', 'Social Studies'],
+            },
+          ],
+        },
+      ],
+    });
+    vi.spyOn(api, 'getMyCurriculumProfile').mockResolvedValueOnce({
+      student_id: 'std_ap_10',
+      is_explicit: true,
+      state_code: 'andhra_pradesh',
+      board_code: 'ap_ssc',
+      board_name: 'Andhra Pradesh SSC / SCERT',
+      academic_year: '2026-2027',
+      class_or_year: 10,
+      class_label: 'Class 10',
+      pathway: 'ap_ssc_secondary',
+      pathway_label: 'AP SSC Secondary (Classes 9-10)',
+      stream_code: null,
+      selected_subjects: ['Mathematics'],
+      available_subjects: ['Mathematics', 'Physical Science'],
+      medium: 'te-IN',
+    });
+    vi.spyOn(api, 'getCurriculumCoverage').mockResolvedValueOnce(null);
+
+    render(
+      <CurriculumNavigator
+        auth={{ token: 'tok_state', csrfToken: 'csrf_state' }}
+        onSelectTopic={vi.fn()}
+      />
+    );
+
+    const btn = await screen.findByTestId('toggle-curriculum-setup-btn');
+    fireEvent.click(btn);
+
+    const stateSelect = await screen.findByTestId('setup-state-select');
+    fireEvent.change(stateSelect, { target: { value: 'telangana' } });
+
+    const boardSelect = screen.getByTestId('setup-board-select') as HTMLSelectElement;
+    expect(boardSelect.value).toBe('ts_ssc');
+    expect(Array.from(boardSelect.options).some((o) => o.value === 'ap_ssc')).toBe(false);
+  });
 });

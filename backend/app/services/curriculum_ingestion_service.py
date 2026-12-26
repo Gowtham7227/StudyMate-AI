@@ -40,6 +40,7 @@ from backend.app.db.models.curriculum_registry import (
     CurriculumEntry,
     CurriculumIngestionRecord,
     CurriculumVersionDiff,
+    TextbookPassage,
 )
 from backend.app.services.curriculum_intelligence_service import (
     BOARD_REGISTRY,
@@ -434,7 +435,7 @@ class TextExtractionResult:
     error: Optional[str] = None
 
 
-_STREAM_RE = re.compile(rb"stream\r?\n(.*?)\r?\nendstream", re.DOTALL)
+_STREAM_RE = re.compile(rb"stream(?:\r\n|\r|\n)(.*?)(?:\r\n|\r|\n)endstream", re.DOTALL)
 _PDF_LIT_RE = re.compile(r"\((?:\\.|[^\\)])*\)")
 _PDF_HEX_RE = re.compile(r"<([0-9A-Fa-f]{4,})>")
 
@@ -468,7 +469,49 @@ def _unescape_pdf_literal(token: str) -> str:
     return "".join(out)
 
 
-def _decode_pdf_hex_string(hex_str: str) -> str:
+def _parse_tounicode_cmap(stream_bytes: bytes, cmap: Dict[str, str]) -> None:
+    """Extract simple beginbfchar / beginbfrange hex->Unicode mappings from PDF CMap streams."""
+    try:
+        txt = stream_bytes.decode("latin-1", errors="ignore")
+    except Exception:
+        return
+    if "beginbfchar" in txt:
+        for block in re.findall(r"beginbfchar(.*?)endbfchar", txt, flags=re.S):
+            for src_hex, dst_hex in re.findall(r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block):
+                try:
+                    raw_dst = bytes.fromhex(dst_hex)
+                    dec = raw_dst.decode("utf-16-be", errors="ignore") if len(raw_dst) % 2 == 0 else ""
+                    if dec:
+                        cmap[src_hex.upper()] = dec
+                except Exception:
+                    pass
+    if "beginbfrange" in txt:
+        for block in re.findall(r"beginbfrange(.*?)endbfrange", txt, flags=re.S):
+            for s_hex, e_hex, d_hex in re.findall(
+                r"<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>\s*<([0-9A-Fa-f]+)>", block
+            ):
+                try:
+                    s_i = int(s_hex, 16)
+                    e_i = int(e_hex, 16)
+                    d_i = int(d_hex, 16)
+                    if 0 <= (e_i - s_i) <= 256:
+                        width = len(s_hex)
+                        for offset in range(e_i - s_i + 1):
+                            k = f"{s_i + offset:0{width}X}"
+                            cmap[k] = chr(d_i + offset)
+                except Exception:
+                    pass
+
+
+def _decode_pdf_hex_string(hex_str: str, cmap: Optional[Dict[str, str]] = None) -> str:
+    up = hex_str.upper()
+    if cmap:
+        if up in cmap:
+            return cmap[up]
+        if len(up) % 4 == 0 and len(up) >= 4:
+            mapped = [cmap.get(up[i : i + 4], "") for i in range(0, len(up), 4)]
+            if any(mapped):
+                return "".join(mapped)
     try:
         raw = bytes.fromhex(hex_str)
     except ValueError:
@@ -484,21 +527,30 @@ def _decode_pdf_hex_string(hex_str: str) -> str:
         return ""
 
 
-def _extract_pdf_operators_text(stream_text: str) -> str:
+def _extract_pdf_operators_text(stream_text: str, cmap: Optional[Dict[str, str]] = None) -> str:
     lines: List[str] = []
-    # Match TJ arrays or (...) Tj operators line-by-line preserving order
+    # Match TJ arrays or (...) Tj operators line-by-line preserving order & kerning spacing
     for raw_line in stream_text.splitlines():
         parts: List[str] = []
-        # Extract literals & UTF-16 hex tokens in order of appearance
-        tokens = re.finditer(r"(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f]{4,}>)", raw_line)
+        # Extract literals, UTF-16/CMap hex tokens, and negative word-space kerning adjustments
+        tokens = re.finditer(
+            r"(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f]{2,}>|(?<![A-Za-z])-\d+(?:\.\d+)?(?=\s*\())",
+            raw_line,
+        )
         for tok in tokens:
             val = tok.group(1)
             if val.startswith("("):
                 parts.append(_unescape_pdf_literal(val))
             elif val.startswith("<"):
-                dec = _decode_pdf_hex_string(val[1:-1])
+                dec = _decode_pdf_hex_string(val[1:-1], cmap=cmap)
                 if dec:
                     parts.append(dec)
+            else:
+                try:
+                    if float(val) <= -120.0 and parts and not parts[-1].endswith(" "):
+                        parts.append(" ")
+                except ValueError:
+                    pass
         joined = "".join(parts).strip()
         if joined:
             lines.append(joined)
@@ -541,20 +593,25 @@ class PDFTextExtractor:
         if not raw_streams and document_format == "pdf":
             return TextExtractionResult(ok=False, error="Malformed PDF: no readable content streams found.")
 
+        decompressed_streams: List[Tuple[bytes, bytes]] = []
+        cmap: Dict[str, str] = {}
+        for st in raw_streams:
+            try:
+                dec = zlib.decompress(st)
+            except zlib.error:
+                dec = st
+            if dec and (b"beginbfchar" in dec or b"beginbfrange" in dec):
+                _parse_tounicode_cmap(dec, cmap)
+            decompressed_streams.append((st, dec))
+
         extracted_stream_texts: List[str] = []
         image_stream_count = 0
-        for st in raw_streams:
+        for st, decompressed in decompressed_streams:
             text_candidate = ""
-            decompressed: Optional[bytes] = None
-            try:
-                decompressed = zlib.decompress(st)
-            except zlib.error:
-                decompressed = st
-
             if decompressed:
                 if b"BT" in decompressed or b"Tj" in decompressed or b"TJ" in decompressed:
                     stream_str = decompressed.decode("utf-8", errors="ignore")
-                    text_candidate = _extract_pdf_operators_text(stream_str)
+                    text_candidate = _extract_pdf_operators_text(stream_str, cmap=cmap or None)
                 elif len(st) > 16 and (b"/Image" in content_bytes or document_format == "scanned_pdf"):
                     image_stream_count += 1
                     continue
@@ -1253,13 +1310,22 @@ class CurriculumIngestionOrchestrator:
         session.add(doc)
         await session.flush()
 
-        # Store structured entries tagged `pending_verification` with exact source-page traceability
+        # Store structured entries & textbook passages tagged awaiting_verification / pending_verification
         created_entries = 0
+        created_passages = 0
+        chapter_entry_ids: Dict[int, str] = {}
         if val.passed_structural_checks:
+            from backend.app.services.textbook_knowledge_service import (
+                StructuredTextbookExtractor,
+                board_to_state_code,
+            )
+
             for ch in parsed.chapters:
+                ent_id = f"cent_{uuid.uuid4().hex[:12]}"
+                chapter_entry_ids[ch.chapter_number] = ent_id
                 session.add(
                     CurriculumEntry(
-                        id=f"cent_{uuid.uuid4().hex[:12]}",
+                        id=ent_id,
                         document_id=doc_id,
                         board_code=board_code,
                         academic_year=academic_year,
@@ -1292,6 +1358,47 @@ class CurriculumIngestionOrchestrator:
                     )
                 )
                 created_entries += 1
+
+            state_c = board_to_state_code(board_code)
+            structured_passages = StructuredTextbookExtractor.extract_passages(
+                pages=extraction.pages,
+                fallback_chapters=parsed.chapters,
+            )
+            for sp in structured_passages:
+                session.add(
+                    TextbookPassage(
+                        id=f"tbp_{uuid.uuid4().hex[:12]}",
+                        document_id=doc_id,
+                        entry_id=chapter_entry_ids.get(sp.chapter_number),
+                        state_code=state_c,
+                        board_code=board_code,
+                        academic_year=academic_year,
+                        grade_num=class_or_year,
+                        stream_code=stream_code,
+                        subject_name=subject_name,
+                        medium=medium,
+                        chapter_number=sp.chapter_number,
+                        chapter_title=sp.chapter_title,
+                        chapter_title_telugu=sp.chapter_title_telugu,
+                        section_heading=sp.section_heading,
+                        content_type=sp.content_type,
+                        passage_text=sp.passage_text,
+                        keywords_text=sp.keywords_text,
+                        page_number=sp.page_number,
+                        extraction_confidence_pct=val.confidence_pct,
+                        verification_status="awaiting_verification",
+                        source_checksum_sha256=dl.checksum_sha256,
+                        metadata_json=json.dumps(
+                            {
+                                "official_url": source_url[:300],
+                                "ingestion_record_id": ing_id,
+                                "ocr_used": bool(extraction.ocr_used),
+                            },
+                            separators=(",", ":"),
+                        ),
+                    )
+                )
+                created_passages += 1
 
         val_report_dict = {
             "passed": val.passed_structural_checks,
@@ -1338,6 +1445,7 @@ class CurriculumIngestionOrchestrator:
             "ingestion_status": rec.ingestion_status,
             "verification_status": doc.verification_status,
             "extracted_entries": created_entries,
+            "extracted_passages": created_passages,
             "page_count": len(extraction.pages),
             "validation": val_report_dict,
         }
@@ -1385,6 +1493,11 @@ class CurriculumIngestionOrchestrator:
             ).scalars().all()
             for e in entries:
                 e.verification_status = "pending_verification"
+            passages = (
+                await session.execute(select(TextbookPassage).where(TextbookPassage.document_id == document_id))
+            ).scalars().all()
+            for p in passages:
+                p.verification_status = "rejected"
             await session.flush()
             return {"document_id": doc.id, "ingestion_status": "rejected", "verification_status": doc.verification_status}
 
@@ -1430,6 +1543,11 @@ class CurriculumIngestionOrchestrator:
             ).scalars().all()
             for orec in old_recs:
                 orec.ingestion_status = "superseded"
+            old_passages = (
+                await session.execute(select(TextbookPassage).where(TextbookPassage.document_id == old_doc.id))
+            ).scalars().all()
+            for op in old_passages:
+                op.verification_status = "superseded"
 
         doc.verification_status = "verified_official"
         doc.lifecycle_status = "current"
@@ -1446,6 +1564,12 @@ class CurriculumIngestionOrchestrator:
         for e in entries:
             e.verification_status = "verified_official"
 
+        passages = (
+            await session.execute(select(TextbookPassage).where(TextbookPassage.document_id == document_id))
+        ).scalars().all()
+        for p in passages:
+            p.verification_status = "verified_official"
+
         await session.flush()
         return {
             "document_id": doc.id,
@@ -1454,6 +1578,7 @@ class CurriculumIngestionOrchestrator:
             "lifecycle_status": "current",
             "superseded_document_ids": superseded_ids,
             "promoted_entries": len(entries),
+            "promoted_passages": len(passages),
         }
 
     @staticmethod

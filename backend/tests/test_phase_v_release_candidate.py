@@ -62,11 +62,11 @@ async def test_rc_health_readiness_diagnostics_and_migration_integrity(tmp_path)
     engine = create_async_engine(f"sqlite+aiosqlite:///{db_file.as_posix()}", poolclass=NullPool)
     applied_before, pending_before = await check_migration_status(target_engine=engine)
     assert len(applied_before) == 0
-    assert len(pending_before) == 7
+    assert len(pending_before) == 8
 
     await run_migrations(target_engine=engine)
     applied_after, pending_after = await check_migration_status(target_engine=engine)
-    assert len(applied_after) == 7
+    assert len(applied_after) == 8
     assert pending_after == []
 
     sm = async_sessionmaker(engine, class_=AsyncSession, expire_on_commit=False)

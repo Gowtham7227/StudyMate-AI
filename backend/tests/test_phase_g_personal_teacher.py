@@ -522,6 +522,7 @@ async def test_migration_0004_schema_parity(tmp_path):
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
         "0007_question_intelligence",
+        "0008_textbook_knowledge_engine",
     ]
     applied, pending = await check_migration_status(target_engine=eng)
     assert pending == []

@@ -61,6 +61,24 @@ VALID_DOCUMENT_FORMATS = (
     "unknown",
 )
 
+VALID_PASSAGE_CONTENT_TYPES = (
+    "concept",
+    "definition",
+    "formula",
+    "worked_example",
+    "diagram_table",
+    "exercise",
+    "learning_outcome",
+    "section_text",
+)
+
+VALID_PASSAGE_VERIFICATION_STATUSES = (
+    "awaiting_verification",
+    "verified_official",
+    "rejected",
+    "superseded",
+)
+
 
 class CurriculumDocument(Base):
     __tablename__ = "curriculum_documents"
@@ -309,4 +327,73 @@ class CurriculumVersionDiff(Base):
 
     __table_args__ = (
         Index("idx_cdiff_board_years", "board_code", "from_academic_year", "to_academic_year"),
+    )
+
+
+class TextbookPassage(Base):
+    """
+    Phase AA — Structured Official Textbook Passage & Retrieval Unit.
+
+    Stores extracted textbook concepts, definitions, formulas, worked examples,
+    diagram/table descriptions, exercises, and learning outcomes with strict
+    state/board/class/subject provenance, SHA-256 checksum, exact page_number,
+    extraction confidence, and governance verification_status.
+    Unverified, rejected, or superseded passages are never served to students.
+    """
+
+    __tablename__ = "textbook_passages"
+
+    id: Mapped[str] = mapped_column(
+        String(64), primary_key=True, default=lambda: f"tbp_{uuid.uuid4().hex[:12]}"
+    )
+    document_id: Mapped[str] = mapped_column(
+        String(64), ForeignKey("curriculum_documents.id", ondelete="CASCADE"), nullable=False
+    )
+    entry_id: Mapped[str | None] = mapped_column(
+        String(64), ForeignKey("curriculum_entries.id", ondelete="SET NULL"), nullable=True
+    )
+    state_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    board_code: Mapped[str] = mapped_column(String(40), nullable=False)
+    academic_year: Mapped[str] = mapped_column(String(20), nullable=False)
+    grade_num: Mapped[int] = mapped_column(Integer, nullable=False)
+    stream_code: Mapped[str | None] = mapped_column(String(30), nullable=True)
+    subject_name: Mapped[str] = mapped_column(String(80), nullable=False)
+    medium: Mapped[str] = mapped_column(String(20), default="en-IN", nullable=False)
+    chapter_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    chapter_title: Mapped[str] = mapped_column(String(220), nullable=False)
+    chapter_title_telugu: Mapped[str | None] = mapped_column(String(220), nullable=True)
+    section_heading: Mapped[str | None] = mapped_column(String(220), nullable=True)
+    content_type: Mapped[str] = mapped_column(
+        String(40),
+        CheckConstraint(
+            "content_type IN ('concept', 'definition', 'formula', 'worked_example', "
+            "'diagram_table', 'exercise', 'learning_outcome', 'section_text')",
+            name="chk_tbp_content_type",
+        ),
+        default="section_text",
+        nullable=False,
+    )
+    passage_text: Mapped[str] = mapped_column(Text, nullable=False)
+    keywords_text: Mapped[str | None] = mapped_column(Text, nullable=True)
+    page_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    extraction_confidence_pct: Mapped[int] = mapped_column(Integer, default=0, nullable=False)
+    verification_status: Mapped[str] = mapped_column(
+        String(40),
+        CheckConstraint(
+            "verification_status IN ('awaiting_verification', 'verified_official', 'rejected', 'superseded')",
+            name="chk_tbp_verification_status",
+        ),
+        default="awaiting_verification",
+        nullable=False,
+    )
+    source_checksum_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    metadata_json: Mapped[str | None] = mapped_column(Text, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        UTCDateTime, default=lambda: datetime.now(timezone.utc), nullable=False
+    )
+
+    __table_args__ = (
+        Index("idx_tbp_scope", "state_code", "board_code", "grade_num", "verification_status"),
+        Index("idx_tbp_doc", "document_id"),
+        Index("idx_tbp_subject_chap", "board_code", "subject_name", "chapter_number"),
     )

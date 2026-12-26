@@ -42,6 +42,7 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
   const [studentProfile, setStudentProfile] = useState<StudentCurriculumProfileResponse | null>(null);
   const [boardCoverage, setBoardCoverage] = useState<CurriculumBoardCoverage | null>(null);
   const [setupOpen, setSetupOpen] = useState<boolean>(false);
+  const [draftState, setDraftState] = useState<string>('andhra_pradesh');
   const [draftBoard, setDraftBoard] = useState<string>('ap_ssc');
   const [draftYear, setDraftYear] = useState<string>('2026-2027');
   const [draftClass, setDraftClass] = useState<number>(10);
@@ -95,6 +96,11 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
       if (catRes) setBoardsCatalog(catRes);
       if (profRes) {
         setStudentProfile(profRes);
+        if (profRes.state_code === 'andhra_pradesh' || profRes.state_code === 'telangana') {
+          setDraftState(profRes.state_code);
+        } else if (profRes.board_code === 'ts_ssc' || profRes.board_code === 'ts_intermediate') {
+          setDraftState('telangana');
+        }
         setDraftBoard(profRes.board_code);
         setDraftYear(profRes.academic_year);
         setDraftClass(profRes.class_or_year);
@@ -123,6 +129,7 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
       const res = await updateMyCurriculumProfile(
         {
           board_code: draftBoard,
+          state_code: draftState,
           academic_year: draftYear,
           class_or_year: draftClass,
           stream_code: draftStream || null,
@@ -326,7 +333,11 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
       </div>
 
       {setupOpen && boardsCatalog && (() => {
-        const activeBoard = boardsCatalog.boards.find((b) => b.board_code === draftBoard) || boardsCatalog.boards[0];
+        const filteredBoards = boardsCatalog.boards.filter(
+          (b) => !b.state_code || b.state_code === 'national' || b.state_code === draftState
+        );
+        const visibleBoards = filteredBoards.length > 0 ? filteredBoards : boardsCatalog.boards;
+        const activeBoard = visibleBoards.find((b) => b.board_code === draftBoard) || visibleBoards[0];
         const uniqueClasses = Array.from(
           new Map(activeBoard.class_options.map((o) => [o.class_or_year, o])).values()
         );
@@ -354,6 +365,35 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
           >
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.75rem', alignItems: 'center' }}>
               <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
+                State:{' '}
+                <select
+                  data-testid="setup-state-select"
+                  value={draftState}
+                  onChange={(e) => {
+                    const ns = e.target.value;
+                    setDraftState(ns);
+                    setPendingConfirmMsg(null);
+                    const stateDefaultBoard = ns === 'telangana' ? 'ts_ssc' : 'ap_ssc';
+                    const nextBoard =
+                      boardsCatalog.boards.find(
+                        (b) =>
+                          b.board_code === stateDefaultBoard &&
+                          (!b.state_code || b.state_code === ns)
+                      )?.board_code ||
+                      boardsCatalog.boards.find(
+                        (b) => !b.state_code || b.state_code === 'national' || b.state_code === ns
+                      )?.board_code ||
+                      draftBoard;
+                    setDraftBoard(nextBoard);
+                    syncDraftFromBoard(boardsCatalog, nextBoard, 10, '');
+                  }}
+                >
+                  <option value="andhra_pradesh">Andhra Pradesh</option>
+                  <option value="telangana">Telangana</option>
+                </select>
+              </label>
+
+              <label style={{ fontSize: '0.84rem', fontWeight: 600 }}>
                 Board:{' '}
                 <select
                   data-testid="setup-board-select"
@@ -365,7 +405,7 @@ export const CurriculumNavigator: React.FC<CurriculumNavigatorProps> = ({
                     syncDraftFromBoard(boardsCatalog, nb, 10, '');
                   }}
                 >
-                  {boardsCatalog.boards.map((b) => (
+                  {visibleBoards.map((b) => (
                     <option key={b.board_code} value={b.board_code}>
                       {b.board_name}
                     </option>

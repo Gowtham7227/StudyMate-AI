@@ -1067,7 +1067,9 @@ async def sync_official_curriculum_registry(session: AsyncSession) -> None:
 
 
 def get_board_catalog() -> Dict[str, Any]:
-    """Return structured, honest board catalog for UI setup and documentation."""
+    """Return structured, honest board catalog with explicit state grouping for UI setup and documentation."""
+    from backend.app.services.textbook_knowledge_service import SUPPORTED_STATES, board_to_state_code
+
     boards_out = []
     for b_code, b in BOARD_REGISTRY.items():
         pathways = []
@@ -1090,6 +1092,7 @@ def get_board_catalog() -> Dict[str, Any]:
                 "board_code": b_code,
                 "board_name": b["board_name"],
                 "jurisdiction": b["jurisdiction"],
+                "state_code": board_to_state_code(b_code),
                 "education_level": b["education_level"],
                 "future_scope": bool(b.get("future_scope", False)),
                 "default_academic_year": b["default_academic_year"],
@@ -1101,12 +1104,15 @@ def get_board_catalog() -> Dict[str, Any]:
         )
     return {
         "current_academic_year": CURRENT_ACADEMIC_YEAR,
+        "states": [dict(s) for s in SUPPORTED_STATES.values()],
         "boards": boards_out,
         "extensible_future_boards": ["ts_intermediate"],
     }
 
 
 def _default_profile_from_student(student: Student) -> Dict[str, Any]:
+    from backend.app.services.textbook_knowledge_service import board_to_state_code
+
     if student.education_level == "intermediate":
         board_code = "ap_intermediate"
         stream_code = student.group_stream or "MPC"
@@ -1125,6 +1131,7 @@ def _default_profile_from_student(student: Student) -> Dict[str, Any]:
     return {
         "student_id": student.id,
         "is_explicit": False,
+        "state_code": board_to_state_code(board_code),
         **validated,
         "previous_profile": None,
         "updated_at": None,
@@ -1161,9 +1168,12 @@ async def get_student_curriculum_profile(
         prev = json.loads(row.previous_profile_json) if row.previous_profile_json else None
     except Exception:
         prev = None
+    from backend.app.services.textbook_knowledge_service import board_to_state_code
+
     return {
         "student_id": row.student_id,
         "is_explicit": True,
+        "state_code": board_to_state_code(row.board_code),
         "board_code": row.board_code,
         "board_name": board.get("board_name", row.board_code.upper()),
         "academic_year": row.academic_year,
@@ -1188,6 +1198,7 @@ async def upsert_student_curriculum_profile(
     *,
     student_id: str,
     board_code: str,
+    state_code: Optional[str] = None,
     academic_year: Optional[str] = None,
     class_or_year: int,
     stream_code: Optional[str] = None,
@@ -1200,6 +1211,8 @@ async def upsert_student_curriculum_profile(
     Requires explicit confirmation (`confirm_change=True`) when switching board/class/year/stream
     on an already explicitly configured profile.
     """
+    from backend.app.services.textbook_knowledge_service import validate_state_board_pair
+
     student = await session.get(Student, student_id)
     if student is None:
         raise ValueError(f"Student {student_id} not found.")
@@ -1213,6 +1226,7 @@ async def upsert_student_curriculum_profile(
         subjects=subjects,
         medium=medium or student.preferred_language,
     )
+    validate_state_board_pair(state_code, validated["board_code"])
 
     existing = (
         await session.execute(
@@ -1703,7 +1717,10 @@ def format_curriculum_grounding_context(
             f"- Board Pathway Tracking: {pathway or board_name} ({len(prof['selected_subjects'])} selected subjects)"
         )
 
-    return "Verified Multi-Board Curriculum Grounding:\n" + "\n".join(lines) + "\n"
+    from backend.app.services.textbook_knowledge_service import format_textbook_citations_for_agent
+
+    passage_block = format_textbook_citations_for_agent(state.get("textbook_passages"), agent_role)
+    return "Verified Multi-Board Curriculum Grounding:\n" + "\n".join(lines) + "\n" + passage_block
 
 
 async def audit_curriculum_provenance_isolation(session: AsyncSession) -> Dict[str, Any]:

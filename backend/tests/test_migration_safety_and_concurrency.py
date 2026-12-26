@@ -58,6 +58,7 @@ def test_revision_chain_validation_rejects_corrupted_graphs():
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
         "0007_question_intelligence",
+        "0008_textbook_knowledge_engine",
     ]
 
     # Checksum stability across repeated property evaluations
@@ -185,6 +186,7 @@ async def test_concurrent_migration_runner_prevents_duplicates(tmp_path):
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
         "0007_question_intelligence",
+        "0008_textbook_knowledge_engine",
     ]
 
     applied, pending = await check_migration_status(target_engine=eng)
@@ -196,6 +198,7 @@ async def test_concurrent_migration_runner_prevents_duplicates(tmp_path):
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
         "0007_question_intelligence",
+        "0008_textbook_knowledge_engine",
     ]
     assert pending == []
 
@@ -298,6 +301,7 @@ async def test_existing_compatible_database_without_history_upgrades_safely(tmp_
         "0005_curriculum_intelligence",
         "0006_curriculum_ingestion",
         "0007_question_intelligence",
+        "0008_textbook_knowledge_engine",
     ]
 
     async with eng.connect() as conn:

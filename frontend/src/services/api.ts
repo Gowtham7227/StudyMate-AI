@@ -379,6 +379,10 @@ export interface RegisterStudentRequest {
   group_stream?: 'MPC' | 'BiPC' | null;
   preferred_language?: string;
   parent_acknowledged?: boolean;
+  state_code?: string;
+  board_code?: string;
+  academic_year?: string;
+  subjects?: string[];
 }
 
 export interface RegisterStudentResponse {
@@ -388,6 +392,8 @@ export interface RegisterStudentResponse {
   grade_or_year: number;
   group_stream?: string;
   preferred_language: string;
+  state_code?: string;
+  board_code?: string;
   access_token: string;
   token_type: string;
   recovery_code: string;
@@ -1184,11 +1190,21 @@ export interface BoardClassOption {
   subjects: string[];
 }
 
+export interface CurriculumStateInfo {
+  state_code: string;
+  state_name: string;
+  boards: string[];
+  default_school_board: string;
+  default_inter_board: string;
+}
+
 export interface CurriculumBoardInfo {
   board_code: string;
   board_name: string;
   jurisdiction: string;
+  state_code?: string;
   education_level: 'school' | 'intermediate';
+  future_scope?: boolean;
   default_academic_year: string;
   academic_years: string[];
   mediums: string[];
@@ -1198,6 +1214,7 @@ export interface CurriculumBoardInfo {
 
 export interface BoardCatalogResponse {
   current_academic_year: string;
+  states?: CurriculumStateInfo[];
   boards: CurriculumBoardInfo[];
   extensible_future_boards?: string[];
 }
@@ -1205,6 +1222,7 @@ export interface BoardCatalogResponse {
 export interface StudentCurriculumProfileResponse {
   student_id: string;
   is_explicit: boolean;
+  state_code?: string;
   board_code: string;
   board_name: string;
   academic_year: string;
@@ -1221,6 +1239,7 @@ export interface StudentCurriculumProfileResponse {
 
 export interface UpdateCurriculumProfileRequest {
   board_code: string;
+  state_code?: string;
   academic_year?: string;
   class_or_year: number;
   stream_code?: string | null;
