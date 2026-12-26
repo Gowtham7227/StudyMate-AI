@@ -343,16 +343,24 @@ class QuizAgent:
                         latency_ms=getattr(res, "latency_ms", None),
                         streamed=False,
                     )
-                    if res.parsed_json and isinstance(res.parsed_json, QuizQuestionSchema):
-                        parsed_d = res.parsed_json.model_dump()
+                    parsed_obj = getattr(res, "parsed_json", None)
+                    if parsed_obj and isinstance(parsed_obj, QuizQuestionSchema):
+                        parsed_d = parsed_obj.model_dump()
                     else:
-                        parsed_d = {
-                            "question_text": res.content,
-                            "expected_answer": formulas if (formulas and formulas != "None") else f"Verified syllabus concept in {topic_display}.",
-                            "speech_text": clean_text_for_speech(res.content),
-                            "hint": "Think about the key principles.",
-                            "difficulty": target_diff,
-                        }
+                        parsed_d = None
+                        if isinstance(getattr(res, "content", None), str):
+                            try:
+                                parsed_d = QuizQuestionSchema.model_validate_json(res.content).model_dump()
+                            except Exception:
+                                parsed_d = None
+                        if parsed_d is None:
+                            parsed_d = {
+                                "question_text": getattr(res, "content", ""),
+                                "expected_answer": formulas if (formulas and formulas != "None") else f"Verified syllabus concept in {topic_display}.",
+                                "speech_text": clean_text_for_speech(getattr(res, "content", "")),
+                                "hint": "Think about the key principles.",
+                                "difficulty": target_diff,
+                            }
                     if not parsed_d.get("question_format"):
                         parsed_d["question_format"] = (
                             assessment_plan.get("explicit_format")
@@ -506,16 +514,14 @@ class QuizAgent:
                 )
         except Exception as e:
             state["error"] = f"QuizAgent error: {e}"
-            q_fallback = validate_and_enforce_quiz_metadata(
-                {
-                    "question_text": f"State the primary formula of {topic_display}.",
-                    "expected_answer": formulas,
-                    "speech_text": f"State the primary formula of {topic_display}.",
-                    "hint": "Recall the fundamental equation.",
-                    "difficulty": target_diff,
-                },
-                adaptive_rec,
+            q_fallback = _build_validated_fallback_question(
+                topic_display=topic_display,
+                formulas=formulas,
+                objectives=objectives,
+                blueprint=blueprint,
+                adaptive_rec=adaptive_rec,
                 fallback_topic_title=topic,
+                prior_texts=prior_texts,
             )
             state["quiz_question"] = q_fallback
             state["final_response"] = f"### ❓ ప్రశ్న: {q_fallback['question_text']}"

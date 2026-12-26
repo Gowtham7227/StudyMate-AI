@@ -440,6 +440,19 @@ _PDF_LIT_RE = re.compile(r"\((?:\\.|[^\\)])*\)")
 _PDF_HEX_RE = re.compile(r"<([0-9A-Fa-f]{4,})>")
 
 
+_OCTAL_ESCAPE_RE = re.compile(r"\\([0-7]{1,3})")
+_PDF_DOC_OCTAL_MAP = {
+    0o221: "'",
+    0o222: "'",
+    0o223: '"',
+    0o224: '"',
+    0o225: "*",
+    0o226: "-",
+    0o227: "--",
+    0o251: "(c)",
+}
+
+
 def _unescape_pdf_literal(token: str) -> str:
     inner = token[1:-1]
     out: List[str] = []
@@ -464,9 +477,24 @@ def _unescape_pdf_literal(token: str) -> str:
                 out.append(nxt)
                 i += 2
                 continue
+            if "0" <= nxt <= "7":
+                oct_digits = nxt
+                j = i + 2
+                while j < len(inner) and len(oct_digits) < 3 and "0" <= inner[j] <= "7":
+                    oct_digits += inner[j]
+                    j += 1
+                code = int(oct_digits, 8)
+                if code in _PDF_DOC_OCTAL_MAP:
+                    out.append(_PDF_DOC_OCTAL_MAP[code])
+                elif 32 <= code <= 126:
+                    out.append(chr(code))
+                i = j
+                continue
         out.append(ch)
         i += 1
-    return "".join(out)
+    cleaned = "".join(out)
+    # Remove control characters that corrupt UTF-8/SQL text
+    return re.sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", cleaned)
 
 
 def _parse_tounicode_cmap(stream_bytes: bytes, cmap: Dict[str, str]) -> None:
@@ -527,10 +555,56 @@ def _decode_pdf_hex_string(hex_str: str, cmap: Optional[Dict[str, str]] = None) 
         return ""
 
 
+_BINARY_META_MARKERS = (
+    b"<?xpacket",
+    b"<x:xmpmeta",
+    b"/CIDInit",
+    b"IdentityAdobe",
+    b"AdobeIdentity",
+    b"/G100/",
+    b"Bookman Old Style",
+    b"PDFXC",
+)
+
+
+def _is_clean_extracted_text_line(line: str) -> bool:
+    s = line.strip()
+    if not s:
+        return False
+    if "\x00" in s or "IdentityAdobe" in s or "/Helv 0 Tf" in s or "/G100" in s:
+        return False
+    if re.search(r"\d{8,},\d+;\d{8,}", s):
+        return False
+    if re.search(r"\.(?:indd|qxd)\b", s, re.IGNORECASE):
+        return False
+    # Accept strictly ASCII printable, Telugu Unicode, and standard Latin/math symbols (reject binary UTF-8 mojibake)
+    good_chars = sum(
+        1
+        for c in s
+        if (32 <= ord(c) <= 126)
+        or ("\u0C00" <= c <= "\u0C7F")
+        or ("\u2010" <= c <= "\u22FF")
+        or c in "\u00b0\u00b2\u00b3\u00d7\u00f7\u00b1"
+    )
+    if (good_chars / max(1, len(s))) < 0.90:
+        return False
+    # Require at least one readable word (3+ English letters or 2+ Telugu codepoints) or clean math formula
+    return bool(
+        re.search(
+            r"[A-Za-z]{3,}|[\u0C00-\u0C7F]{2,}|[A-Za-z0-9\)]\s*[=+\-*/^]\s*[A-Za-z0-9\\(]|\\(?:frac|sqrt|sin|cos|tan)\b",
+            s,
+        )
+    )
+
+
 def _extract_pdf_operators_text(stream_text: str, cmap: Optional[Dict[str, str]] = None) -> str:
+    if any(tok in stream_text for tok in ("<?xpacket", "x:xmpmeta", "IdentityAdobe", "/CIDInit")):
+        return ""
     lines: List[str] = []
     # Match TJ arrays or (...) Tj operators line-by-line preserving order & kerning spacing
     for raw_line in stream_text.splitlines():
+        if not any(op in raw_line for op in ("Tj", "TJ", "BT", "('", '("', ")")) and "<" not in raw_line:
+            continue
         parts: List[str] = []
         # Extract literals, UTF-16/CMap hex tokens, and negative word-space kerning adjustments
         tokens = re.finditer(
@@ -551,8 +625,8 @@ def _extract_pdf_operators_text(stream_text: str, cmap: Optional[Dict[str, str]]
                         parts.append(" ")
                 except ValueError:
                     pass
-        joined = "".join(parts).strip()
-        if joined:
+        joined = " ".join("".join(parts).split()).strip()
+        if joined and _is_clean_extracted_text_line(joined):
             lines.append(joined)
     if not lines and "BT" not in stream_text:
         return ""
@@ -609,7 +683,18 @@ class PDFTextExtractor:
         for st, decompressed in decompressed_streams:
             text_candidate = ""
             if decompressed:
-                if b"BT" in decompressed or b"Tj" in decompressed or b"TJ" in decompressed:
+                if any(marker in decompressed for marker in _BINARY_META_MARKERS):
+                    continue
+                # PDF operator streams are mostly ASCII; binary image/font payloads have high non-ASCII ratio
+                sample_head = decompressed[:2048]
+                ascii_ok = sum(1 for b in sample_head if b in (9, 10, 13) or (32 <= b <= 126))
+                is_utf16_hex_stream = b"<FEFF" in sample_head.upper()
+                if not is_utf16_hex_stream and (ascii_ok / max(1, len(sample_head))) < 0.75:
+                    continue
+                has_text_ops = (b"BT" in decompressed and (b"Tj" in decompressed or b"TJ" in decompressed)) or (
+                    b")Tj" in decompressed or b") Tj" in decompressed or b"]TJ" in decompressed or b"] TJ" in decompressed
+                )
+                if has_text_ops:
                     stream_str = decompressed.decode("utf-8", errors="ignore")
                     text_candidate = _extract_pdf_operators_text(stream_str, cmap=cmap or None)
                 elif len(st) > 16 and (b"/Image" in content_bytes or document_format == "scanned_pdf"):
@@ -760,6 +845,32 @@ def _split_bilingual_title(raw_title: str) -> Tuple[str, Optional[str]]:
     return raw_title.strip(), None
 
 
+_FALSE_CHAPTER_HINT_RE = re.compile(
+    r"(?:\.indd\b|note\s+that|which\s+of|consider\s+the|what\s+are|suggest\s+a\s+method|if\s+an\s+atom|"
+    r"if\s+k\s+and\s+l|formulation\s*:|interpretation\s*:|complete\s+the\s+following|try\s+segregating|"
+    r"speed\s*=|lengths\s+of\s+the|left\s+front|list\s+of\s+the|similarly,|ease\s+of\s+use)",
+    re.IGNORECASE,
+)
+
+
+def _is_plausible_numbered_chapter(ch_num: int, title: str) -> bool:
+    t = title.strip()
+    if not (1 <= ch_num <= 20):
+        return False
+    if len(t) < 5 or len(t) > 90 or len(t.split()) > 10:
+        return False
+    if t.endswith(("?", ",", ";", ":", "=", "!")):
+        return False
+    if "=" in t or _FALSE_CHAPTER_HINT_RE.search(t):
+        return False
+    if re.search(r"\b[A-D]\.\s+", t):
+        return False
+    good = sum(1 for c in t if ("A" <= c <= "Z") or ("a" <= c <= "z") or ("0" <= c <= "9") or c == " " or ("\u0C00" <= c <= "\u0C7F") or c in "-()'&,")
+    if (good / max(1, len(t))) < 0.95:
+        return False
+    return bool(re.search(r"[A-Za-z]{4,}|[\u0C00-\u0C7F]{2,}", t))
+
+
 class CurriculumStructureParser:
     """
     Deterministically parses extracted multi-page curriculum text/tables into
@@ -869,8 +980,12 @@ class CurriculumStructureParser:
                             in_outcomes = False
                             continue
 
-                # Check explicit Chapter line
-                m_ch = _CHAPTER_RE.match(line) or _NUM_CHAPTER_RE.match(line)
+                # Check explicit Chapter line (`Chapter N: Title` or tightly-validated `N. Chapter Title`)
+                m_ch = _CHAPTER_RE.match(line)
+                if not m_ch:
+                    m_num = _NUM_CHAPTER_RE.match(line)
+                    if m_num and _is_plausible_numbered_chapter(int(m_num.group(1)), m_num.group(2)):
+                        m_ch = m_num
                 if m_ch:
                     ch_num = int(m_ch.group(1))
                     en_t, te_t = _split_bilingual_title(m_ch.group(2).strip())

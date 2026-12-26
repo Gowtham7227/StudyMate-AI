@@ -462,7 +462,7 @@ async def test_seven_agent_textbook_grounding_and_unrelated_skip(tmp_path):
                 "student_mentor",
             ):
                 ctx = format_personal_teacher_context(st_learn, role)
-                assert "Verified Textbook Evidence:" in ctx
+                assert "Verified Textbook Evidence" in ctx
                 assert "Ch. 5" in ctx
 
             # 2. Casual greeting does NOT force textbook retrieval
