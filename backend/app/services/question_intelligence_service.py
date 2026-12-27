@@ -107,9 +107,9 @@ _GENERIC_PLACEHOLDER_ANSWERS: Set[str] = {
 }
 
 _DIAGRAM_CONTEXT_REQUIRED_RE = re.compile(
-    r"\b(?:from\s+the\s+(?:diagram|figure|graph|table|chart)\s+(?:shown|above|below|given)|"
-    r"refer\s+to\s+the\s+(?:attached|given)\s+(?:diagram|figure|graph|table)|"
-    r"in\s+the\s+above\s+(?:diagram|figure|graph|table))\b",
+    r"\b(?:(?:from|in|as\s+shown\s+in|shown\s+in)\s+the\s+(?:attached|given|shown|above|below)?\s*(?:diagram|figure|graph|table|chart)\s+(?:shown|above|below|given)|"
+    r"(?:from|in|as\s+shown\s+in)\s+the\s+(?:attached|given|above|below)\s+(?:diagram|figure|graph|table|chart)|"
+    r"refer\s+to\s+the\s+(?:attached|given|above|below)\s+(?:diagram|figure|graph|table|chart))\b",
     re.IGNORECASE,
 )
 

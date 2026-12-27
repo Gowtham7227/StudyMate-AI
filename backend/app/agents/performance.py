@@ -132,6 +132,13 @@ class PerformanceAnalyst:
             knowledge_status = "not_started"
             trend = "insufficient_data"
 
+        # Single or insufficient attempts must NEVER establish Mastery (AD4 safeguard)
+        if status == "Mastered" and evidence_level in ("none", "insufficient"):
+            status = "Practicing"
+            if rec_diff == "challenging":
+                rec_diff = "medium"
+            recommendation = "Insufficient evidence for mastery; solve additional comparable problems."
+
         adaptive_rec_dict = adaptive_rec.to_dict()
         state["adaptive_recommendation"] = adaptive_rec_dict
 

@@ -1046,7 +1046,7 @@ class TextbookRetrievalService:
             subj_clean = subject_name.strip().lower()
             stmt = stmt.where(TextbookPassage.subject_name.ilike(f"%{subj_clean}%"))
 
-        rows = (await session.execute(stmt.limit(400))).all()
+        rows = (await session.execute(stmt.limit(5000))).all()
         if not rows:
             return []
 
@@ -1101,6 +1101,12 @@ class TextbookRetrievalService:
 
             if _NOISE_BOILERPLATE_RE.search(p.passage_text or ""):
                 score *= 0.2
+            if re.search(
+                r"\b(?:INDEX|CONTENTS)\b.*\b(?:Page\s*No|Periods|Month\s*Name)\b",
+                p.passage_text or "",
+                re.IGNORECASE,
+            ):
+                score *= 0.25
             # Gentle extraction-confidence weight
             conf_factor = 0.85 + 0.15 * (max(0, min(100, int(p.extraction_confidence_pct or 0))) / 100.0)
             scored.append((round(score * conf_factor, 4), p, doc))
