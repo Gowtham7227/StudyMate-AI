@@ -266,19 +266,110 @@ OBSERVED_OFFICIAL_TEXTBOOK_MANIFEST: List[Dict[str, Any]] = [
         "within_ingestion_limit": True,
         "availability_status": "discovered_downloadable",
     },
-    # Telangana SCERT (ASP.NET postback portal index observed live; no fabricated PDF URLs)
+    # Telangana SCERT (discovered via session Referer + WebForms inspection; direct scert.telangana.gov.in URLs + external Drive mirror honesty)
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 9,
+        "subject_name": "Physical Science",
+        "medium": "en-IN",
+        "document_title": "SCERT Telangana Class 9 Physical Science Textbook (EM 2026-27)",
+        "official_url": "https://scert.telangana.gov.in/pdf/publication/ebooks/ix%20physics%20em%202026-27.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 7.39,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 9,
+        "subject_name": "Biological Science",
+        "medium": "en-IN",
+        "document_title": "SCERT Telangana Class 9 Biological Science Textbook (EM 2026-27)",
+        "official_url": "https://scert.telangana.gov.in/pdf/publication/ebooks/ix%20biology%20em%20inner%202026-27.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 21.85,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 9,
+        "subject_name": "Social Studies",
+        "medium": "bilingual",
+        "document_title": "SCERT Telangana Class 9 Social Studies Part 2 Textbook (2026-27)",
+        "official_url": "https://scert.telangana.gov.in/pdf/publication/ebooks/9%20social%20part%202%20_2026-27.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 18.82,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 10,
+        "subject_name": "Physical Science",
+        "medium": "en-IN",
+        "document_title": "SCERT Telangana Class 10 Physical Science Textbook (EM 2026-27)",
+        "official_url": "https://scert.telangana.gov.in/pdf/publication/ebooks/x%20physics%20em%202026-27.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 17.94,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 10,
+        "subject_name": "Biological Science",
+        "medium": "en-IN",
+        "document_title": "SCERT Telangana Class 10 Biological Science Textbook (EM 2026-27)",
+        "official_url": "https://scert.telangana.gov.in/pdf/publication/ebooks/x%20biology%20em%20inner%202026-27.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 21.90,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 10,
+        "subject_name": "Social Studies",
+        "medium": "bilingual",
+        "document_title": "SCERT Telangana Class 10 Social Studies Part 2 Textbook (2026-27)",
+        "official_url": "https://scert.telangana.gov.in/pdf/publication/ebooks/xth%20class%20social%202026-27%20part-2_final.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 15.74,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
+    {
+        "state_code": "telangana",
+        "board_code": "ts_ssc",
+        "class_or_year": 10,
+        "subject_name": "Mathematics",
+        "medium": "en-IN",
+        "document_title": "SCERT Telangana Classes 1-10 Official Mathematics Syllabus (EM)",
+        "official_url": "https://scert.telangana.gov.in/PDF/publication/syllabus/Maths_EM.pdf",
+        "content_type": "application/pdf",
+        "observed_size_mb": 0.97,
+        "within_ingestion_limit": True,
+        "availability_status": "discovered_downloadable",
+    },
     {
         "state_code": "telangana",
         "board_code": "ts_ssc",
         "class_or_year": 10,
         "subject_name": "Mathematics & Sciences / Social Studies",
         "medium": "bilingual",
-        "document_title": "SCERT Telangana eTextBooks Portal (ASP.NET Postback Navigation)",
-        "official_url": "https://scert.telangana.gov.in/Displaycontent.aspx?encry=ammkNW4/gx+NeApstGPX+A==",
+        "document_title": "SCERT Telangana eTextBooks Catalog Index (Referer + External Drive Mirror Notice)",
+        "official_url": "https://scert.telangana.gov.in/DisplayContent.aspx?encry=ammkNW4/gx+NeApstGPX+A==",
         "content_type": "text/html",
         "observed_size_mb": None,
         "within_ingestion_limit": True,
-        "availability_status": "discovered_postback_portal_pending_pdf_crawl",
+        "availability_status": "discovered_portal_with_external_drive_mirrors",
     },
 ]
 
@@ -368,6 +459,9 @@ class OfficialTextbookCatalog:
 # AA3 — Structured Educational Content Extraction
 # ============================================================================
 
+_STANDALONE_CH_LINE_RE = re.compile(
+    r"^(?:CHAPTER|Chapter|Ch\.?|అధ్యాయం)\s*[-:.]?\s*(\d{1,2})\s*[-:.]?\s*$"
+)
 _CHAPTER_LINE_RE = re.compile(
     r"^(?:Chapter|Ch\.?|అధ్యాయం)\s*(\d{1,2})\s*[:.\-\s]+\s*(.+)$", re.IGNORECASE
 )
@@ -419,6 +513,18 @@ def _is_clean_textbook_text(text: str) -> bool:
     if _NOISE_BOILERPLATE_RE.search(s):
         return False
     if re.search(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f\ufffd]", s):
+        return False
+    if re.search(r"(?:^|\s)[+,¸&][a-z]{2,}", s):
+        return False
+    non_math_latin1 = sum(
+        1
+        for c in s
+        if ("\u00A1" <= c <= "\u00FF") and c not in "\u00b0\u00b2\u00b3\u00d7\u00f7\u00b1\u00a9"
+    )
+    if non_math_latin1 >= 1:
+        return False
+    weird_syms = sum(1 for c in s if c in "@#$~`|\\")
+    if weird_syms >= 2 and not re.search(r"[a-z]{3,}", s) and not re.search(r"\\(?:frac|sqrt|sin|cos|tan|text|cdot|times)\b", s):
         return False
     good_chars = sum(
         1
@@ -498,6 +604,7 @@ class StructuredTextbookExtractor:
         passages: List[ExtractedStructuredPassage] = []
         seen_passage_keys: set[Tuple[int, str]] = set()
         fallback_by_page: Dict[int, Tuple[int, str, Optional[str]]] = {}
+        fallback_by_num: Dict[int, Tuple[int, str, Optional[str]]] = {}
         default_chap = (1, "General Chapter Context", None)
         if fallback_chapters:
             first_c = fallback_chapters[0]
@@ -507,17 +614,18 @@ class StructuredTextbookExtractor:
                 getattr(first_c, "chapter_title_telugu", None),
             )
             for fc in fallback_chapters:
+                c_num = int(getattr(fc, "chapter_number", 1) or 1)
+                c_title = str(getattr(fc, "chapter_title", "Chapter") or "Chapter")
+                c_te = getattr(fc, "chapter_title_telugu", None)
+                fallback_by_num[c_num] = (c_num, c_title, c_te)
                 pg = int(getattr(fc, "source_page", 1) or 1)
-                fallback_by_page[pg] = (
-                    int(getattr(fc, "chapter_number", 1) or 1),
-                    str(getattr(fc, "chapter_title", "Chapter") or "Chapter"),
-                    getattr(fc, "chapter_title_telugu", None),
-                )
+                fallback_by_page.setdefault(pg, (c_num, c_title, c_te))
 
         cur_ch_num, cur_ch_title, cur_ch_te = default_chap
         cur_section: Optional[str] = None
         section_mode: str = "concept"
         concept_buf: List[str] = []
+        pending_ch_num: Optional[int] = None
 
         def _append_passage(p_obj: ExtractedStructuredPassage) -> None:
             if not _is_clean_textbook_text(p_obj.passage_text):
@@ -563,20 +671,70 @@ class StructuredTextbookExtractor:
 
                 low = line.lower()
                 if low.startswith(("board:", "academic year:", "session:", "class:", "year:", "stream:", "subject:")):
+                    pending_ch_num = None
+                    continue
+
+                if pending_ch_num is not None:
+                    if re.fullmatch(r"\d{1,4}\s*[-–]\s*\d{1,4}|\d{1,4}", line):
+                        continue
+                    if (
+                        4 <= len(line) <= 100
+                        and not re.match(r"^\d+[.)]\s+", line)
+                        and not _SECTION_LINE_RE.match(line)
+                        and not _EXERCISE_RE.match(line)
+                        and "=" not in line
+                        and re.search(r"[A-Za-z]{3,}|[\u0C00-\u0C7F]{2,}", line)
+                    ):
+                        _flush_concept(p_num)
+                        clean_ch_t = re.sub(r"(?<=[A-Za-z?])\s*\d{1,3}$", "", line).strip()
+                        cur_ch_num = pending_ch_num
+                        cur_ch_title = clean_ch_t or line
+                        if re.search(r"[\u0C00-\u0C7F]", cur_ch_title):
+                            cur_ch_te = cur_ch_title
+                        else:
+                            cur_ch_te = None
+                        cur_section = None
+                        section_mode = "concept"
+                        pending_ch_num = None
+                        continue
+                    pending_ch_num = None
+
+                m_stand = _STANDALONE_CH_LINE_RE.match(line)
+                if m_stand:
+                    ch_val = int(m_stand.group(1))
+                    if 1 <= ch_val <= 30:
+                        _flush_concept(p_num)
+                        pending_ch_num = ch_val
+                        continue
+
+                # Attach bilingual Telugu subtitle line immediately following a chapter heading
+                if (
+                    pending_ch_num is None
+                    and not cur_ch_te
+                    and cur_section is None
+                    and re.search(r"[\u0C00-\u0C7F]", line)
+                    and not re.match(r"^(?:అధ్యాయం|యూనిట్|విభాగం|అభ్యాసం)\b", line)
+                    and not line.startswith(("-", "*"))
+                    and "=" not in line
+                    and len(line) <= 90
+                ):
+                    cur_ch_te = line
                     continue
 
                 m_ch = _CHAPTER_LINE_RE.match(line)
                 if m_ch:
+                    raw_t = m_ch.group(2).strip()
+                    if re.match(r"^(?:is|was|are|we|you|can|chapter\s+\d+)\b", raw_t, re.IGNORECASE) or re.match(r"^\d+[.)]\s", raw_t):
+                        concept_buf.append(line)
+                        continue
                     _flush_concept(p_num)
                     cur_ch_num = int(m_ch.group(1))
-                    raw_t = m_ch.group(2).strip()
                     if "/" in raw_t and re.search(r"[\u0C00-\u0C7F]", raw_t):
                         en_p, te_p = [x.strip() for x in raw_t.split("/", 1)]
                         cur_ch_title, cur_ch_te = en_p, te_p
                     else:
                         cur_ch_title = raw_t
-                        if re.search(r"[\u0C00-\u0C7F]", raw_t):
-                            cur_ch_te = raw_t
+                        cur_ch_te = raw_t if re.search(r"[\u0C00-\u0C7F]", raw_t) else None
                     cur_section = None
                     section_mode = "concept"
                     continue
@@ -584,6 +742,12 @@ class StructuredTextbookExtractor:
                 m_sec = _SECTION_LINE_RE.match(line)
                 if m_sec and len(line) <= 120 and "=" not in line:
                     _flush_concept(p_num)
+                    try:
+                        sec_ch = int(m_sec.group(1).split(".", 1)[0])
+                        if sec_ch in fallback_by_num and sec_ch != cur_ch_num:
+                            cur_ch_num, cur_ch_title, cur_ch_te = fallback_by_num[sec_ch]
+                    except Exception:
+                        pass
                     cur_section = line
                     section_mode = "concept"
                     continue

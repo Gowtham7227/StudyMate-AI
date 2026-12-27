@@ -24,6 +24,7 @@ from backend.app.db.migrations.runner import run_migrations
 from backend.app.services.curriculum_ingestion_service import (
     MAX_DOCUMENT_BYTES,
     CurriculumIngestionOrchestrator,
+    default_official_pdf_stream_fetcher,
 )
 from backend.app.services.curriculum_intelligence_service import CURRENT_ACADEMIC_YEAR
 from backend.app.services.textbook_knowledge_service import OfficialTextbookCatalog
@@ -57,6 +58,7 @@ async def run_controlled_ingestion(
     class_or_year: Optional[int] = None,
     limit: int = 4,
     dry_run: bool = False,
+    stream_large: bool = False,
 ) -> Dict[str, Any]:
     if "tutor_app.db" in database_url and not os.getenv("ALLOW_TARGET_TUTOR_DB"):
         raise RuntimeError(
@@ -67,7 +69,7 @@ async def run_controlled_ingestion(
         state_code=state_code,
         board_code=board_code,
         class_or_year=class_or_year,
-        downloadable_only=True,
+        downloadable_only=not stream_large,
     )[: max(1, limit)]
 
     if dry_run:
@@ -82,17 +84,30 @@ async def run_controlled_ingestion(
         async with sm() as session:
             for item in manifest:
                 try:
-                    res = await CurriculumIngestionOrchestrator.ingest_document(
-                        session,
-                        board_code=item["board_code"],
-                        academic_year=CURRENT_ACADEMIC_YEAR,
-                        class_or_year=item["class_or_year"],
-                        subject_name=item["subject_name"],
-                        document_title=item["document_title"],
-                        source_url=item["official_url"],
-                        medium=item["medium"],
-                        fetcher=fetch_official_url_bytes,
-                    )
+                    if stream_large and not item.get("within_ingestion_limit"):
+                        res = await CurriculumIngestionOrchestrator.ingest_large_document_streamed(
+                            session,
+                            board_code=item["board_code"],
+                            academic_year=CURRENT_ACADEMIC_YEAR,
+                            class_or_year=item["class_or_year"],
+                            subject_name=item["subject_name"],
+                            document_title=item["document_title"],
+                            source_url=item["official_url"],
+                            medium=item["medium"],
+                            stream_fetcher=default_official_pdf_stream_fetcher,
+                        )
+                    else:
+                        res = await CurriculumIngestionOrchestrator.ingest_document(
+                            session,
+                            board_code=item["board_code"],
+                            academic_year=CURRENT_ACADEMIC_YEAR,
+                            class_or_year=item["class_or_year"],
+                            subject_name=item["subject_name"],
+                            document_title=item["document_title"],
+                            source_url=item["official_url"],
+                            medium=item["medium"],
+                            fetcher=fetch_official_url_bytes,
+                        )
                     await session.commit()
                     results.append({"title": item["document_title"], **res})
                 except Exception as exc:
@@ -112,6 +127,7 @@ def main() -> None:
     parser.add_argument("--class-num", type=int, default=None, help="Filter class/year e.g. 9 or 10")
     parser.add_argument("--limit", type=int, default=3, help="Max downloadable books per batch")
     parser.add_argument("--dry-run", action="store_true", help="Report matching manifest without downloading")
+    parser.add_argument("--stream-large", action="store_true", help="Enable bounded streaming for >25 MB PDFs")
     args = parser.parse_args()
 
     out = asyncio.run(
@@ -122,9 +138,10 @@ def main() -> None:
             class_or_year=args.class_num,
             limit=args.limit,
             dry_run=args.dry_run,
+            stream_large=args.stream_large,
         )
     )
-    print(json.dumps(out, indent=2))
+    print(json.dumps(out, indent=2, default=str))
 
 
 if __name__ == "__main__":

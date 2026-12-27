@@ -167,7 +167,15 @@ def clean_text_for_speech(text: str) -> str:
     def replace_display_equation(match):
         formula = match.group(1)
         spoken = clean_latex_math_for_speech(formula)
-        return f" . {spoken} . " if spoken else ""
+        if not spoken:
+            return ""
+        prefix = match.string[: match.start()].rstrip()
+        suffix = match.string[match.end() :].lstrip()
+        need_leading_sep = bool(prefix) and not prefix.endswith((".", "!", "?", "।", ":", ";"))
+        need_trailing_sep = bool(suffix) and not suffix.startswith((".", "!", "?", "।", ",", ";", ":"))
+        leading = " . " if need_leading_sep else ""
+        trailing = " . " if need_trailing_sep else (" " if suffix else "")
+        return f"{leading}{spoken}{trailing}"
 
     cleaned = re.sub(r"\$\$(.*?)\$\$", replace_display_equation, cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"\\\[(.*?)\\\]", replace_display_equation, cleaned, flags=re.DOTALL)
@@ -202,10 +210,12 @@ def clean_text_for_speech(text: str) -> str:
     cleaned = re.sub(r"```[a-zA-Z]*\n?.*?```", "", cleaned, flags=re.DOTALL)
     cleaned = re.sub(r"`([^`]+)`", r"\1", cleaned)
 
-    # 8. Clean up extra whitespace and newlines
+    # 8. Clean up extra whitespace, newlines, and boundary punctuation artifacts (DEF-05)
     cleaned = re.sub(r"\n+", " . ", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
-    cleaned = re.sub(r"\s*\.\s*\.", ".", cleaned)
+    cleaned = re.sub(r"([.!?।:;])\s*\.\s*", r"\1 ", cleaned)
+    cleaned = re.sub(r"\s+([.!?,;:।])(?!\d)", r"\1", cleaned)
+    cleaned = re.sub(r"^(?:\s*[.,;:]+\s*)+", "", cleaned)
 
     # 9. Clean bare LaTeX wrappers and normalize chemical formulas & units in text
     cleaned = cleaned.translate(str.maketrans("₀₁₂₃₄₅₆₇₈₉", "0123456789"))
@@ -220,6 +230,7 @@ def clean_text_for_speech(text: str) -> str:
     cleaned = re.sub(r"(\b\d+(?:\.\d+)?)\s*N\b", r"\1 Newtons", cleaned)
     cleaned = re.sub(r"(\b\d+(?:\.\d+)?)\s*kg\b", r"\1 kilograms", cleaned)
     cleaned = re.sub(r"\s+", " ", cleaned)
+    cleaned = re.sub(r"^(?:\s*[.,;:]+\s*)+", "", cleaned)
 
     return cleaned.strip()
 
