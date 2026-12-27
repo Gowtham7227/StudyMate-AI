@@ -908,6 +908,27 @@ class UnavailableOCRAdapter:
         return OCRPageResult(page_number=page_number, text="", confidence=0.0, uncertain=True)
 
 
+def is_garbled_telugu_text(text: str) -> bool:
+    """
+    Detect corrupted/garbled OCR or legacy-font Indic text (replacement chars,
+    orphan Telugu combining vowel signs/virama without base consonants, or broken Latin1 diacritics).
+    """
+    s = (text or "").strip()
+    if not s:
+        return False
+    if "\ufffd" in s:
+        return True
+    # Broken non-math Latin-1 diacritics mixed alongside Telugu/English text
+    bad_latin1 = sum(1 for c in s if ("\u00A1" <= c <= "\u00FF") and c not in "\u00b0\u00b2\u00b3\u00d7\u00f7\u00b1\u00a9")
+    if bad_latin1 >= 2:
+        return True
+    # Orphan Telugu vowel signs / virama at start of whitespace tokens
+    orphan_combining = len(re.findall(r"(?:^|\s)[\u0C3E-\u0C4D\u0C55\u0C56\u0C62\u0C63]", s))
+    if orphan_combining >= 2:
+        return True
+    return False
+
+
 class CallableOCRAdapter:
     """Adapter wrapping a deterministic or external OCR callable cleanly."""
 
@@ -917,7 +938,13 @@ class CallableOCRAdapter:
     async def extract_page_text(self, page_number: int, page_bytes: bytes, *, language_hint: str = "en-IN") -> OCRPageResult:
         text, conf = self._fn(page_number, page_bytes, language_hint)
         c = max(0.0, min(1.0, float(conf)))
-        return OCRPageResult(page_number=page_number, text=text or "", confidence=c, uncertain=c < 0.75 or not bool((text or "").strip()))
+        garbled = is_garbled_telugu_text(text or "")
+        return OCRPageResult(
+            page_number=page_number,
+            text=text or "",
+            confidence=c,
+            uncertain=c < 0.75 or garbled or not bool((text or "").strip()),
+        )
 
 
 # ============================================================================
@@ -934,6 +961,8 @@ class ExtractedPage:
     ocr_confidence: float = 1.0
     uncertain: bool = False
     legacy_indic_glyphs_dropped: int = 0
+    source_kind: str = "pdf_unicode"
+    garbled_text_detected: bool = False
 
 
 @dataclass
@@ -1403,8 +1432,10 @@ class PDFTextExtractor:
                 pg_ocr_used = False
                 pg_ocr_conf = 1.0
                 pg_uncertain = False
+                pg_garbled = is_garbled_telugu_text(pg_text)
+                pg_source_kind = "pdf_unicode"
                 has_unicode_te = any("\u0C00" <= c <= "\u0C7F" for c in pg_text)
-                needs_ocr = (dropped_count > 0 and not has_unicode_te) or (not pg_text and bool(legacy_fonts))
+                needs_ocr = (dropped_count > 0 and not has_unicode_te) or (not pg_text and bool(legacy_fonts)) or pg_garbled
                 if needs_ocr:
                     ocr_recommended.append(idx)
                     if custom_ocr_supplied and ocr_adapter is not None:
@@ -1414,15 +1445,20 @@ class PDFTextExtractor:
                         ocr_used_flag = True
                         pg_ocr_used = True
                         pg_ocr_conf = ocr_res.confidence
-                        if ocr_res.uncertain or ocr_res.confidence < 0.75 or not ocr_res.text.strip():
+                        ocr_garbled = is_garbled_telugu_text(ocr_res.text)
+                        if ocr_res.uncertain or ocr_res.confidence < 0.75 or ocr_garbled or not ocr_res.text.strip():
                             pg_uncertain = True
                             ocr_uncertain_flag = True
-                        if ocr_res.text.strip() and not ocr_res.uncertain and ocr_res.confidence >= 0.75:
+                            pg_garbled = pg_garbled or ocr_garbled
+                            pg_source_kind = "unreadable_legacy_glyphs" if not pg_text.strip() else "mixed_uncertain"
+                        if ocr_res.text.strip() and not ocr_res.uncertain and ocr_res.confidence >= 0.75 and not ocr_garbled:
+                            pg_source_kind = "mixed_pdf_and_ocr" if pg_text.strip() else "ocr_generated"
                             pg_text = (pg_text + "\n" if pg_text else "") + f"[OCR te-IN p.{idx}]\n{ocr_res.text.strip()}"
                     else:
                         # Legacy non-Unicode Indic glyphs were stripped without OCR -> flag uncertainty honestly
                         pg_uncertain = True
                         ocr_uncertain_flag = True
+                        pg_source_kind = "unreadable_legacy_glyphs" if not pg_text.strip() else "mixed_uncertain"
                 if pg_text.strip() or pg_ocr_used:
                     pages.append(
                         ExtractedPage(
@@ -1432,6 +1468,8 @@ class PDFTextExtractor:
                             ocr_confidence=pg_ocr_conf,
                             uncertain=pg_uncertain,
                             legacy_indic_glyphs_dropped=dropped_count,
+                            source_kind=pg_source_kind,
+                            garbled_text_detected=pg_garbled,
                         )
                     )
         elif document_format == "scanned_pdf" or image_stream_count > 0:

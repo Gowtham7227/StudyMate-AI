@@ -8,6 +8,11 @@ from backend.app.agents.state import (
     record_agent_trace,
 )
 from backend.app.schemas.educational_content import parse_markdown_to_blocks
+from backend.app.services.answer_verification_service import (
+    compare_quantities_with_units,
+    has_multi_step_working,
+    verify_multi_step_math_reasoning,
+)
 from backend.app.services.llm_service import (
     invoke_llm_generate,
     resolve_task_model_preference,
@@ -157,7 +162,11 @@ def _is_math_equivalent(expected: str, student: str) -> bool:
     if exp_clean == stu_clean:
         return True
 
-    # Exact rational / decimal comparison (bidirectional, e.g. '1/2' <-> '0.5', with matching units)
+    # Exact rational / decimal + SI unit / dimension comparison (e.g. '1/2' <-> '0.5', '1 km' <-> '1000 m', '6 cm2' <-> '6 cm^2')
+    qty_cmp = compare_quantities_with_units(expected, student)
+    if qty_cmp is not None:
+        return bool(qty_cmp.get("equivalent"))
+
     exp_rat, exp_unit = _split_value_and_unit(exp_clean)
     stu_rat, stu_unit = _split_value_and_unit(stu_clean)
     if exp_rat is not None and stu_rat is not None and exp_unit == stu_unit:
@@ -184,6 +193,9 @@ def _is_confident_math_fast_path(expected: str, student: str) -> bool:
     if expected.strip() == "Standard answer":
         return False
     if PROMPT_INJECTION_REGEX.search(student) or _UNCERTAIN_MATH_RE.search(student):
+        return False
+    # Multi-step equations/working must undergo step-by-step verification, never blind final-value fast-path
+    if has_multi_step_working(student):
         return False
     # Reject explanatory/multi-word prose sentences cleanly (delegate to LLM)
     if len(student.strip()) > 100 or len(student.strip().split()) > 6:
@@ -313,6 +325,73 @@ class EvaluationAgent:
                 handoff_reason="Exact mathematical equivalence verified deterministically without LLM call",
             )
             return state
+
+        # Multi-step mathematical working verification BEFORE invoking LLM so invalid
+        # intermediate steps never get rubber-stamped and first error steps get partial credit
+        if (
+            not has_image
+            and has_explicit_quiz
+            and not PROMPT_INJECTION_REGEX.search(student_ans)
+            and has_multi_step_working(student_ans)
+        ):
+            step_verdict = verify_multi_step_math_reasoning(
+                question_text=question_text,
+                expected_answer=expected_answer,
+                student_answer=student_ans,
+            )
+            if step_verdict is not None:
+                from backend.app.services.learning_outcome_service import assess_transfer_answer_evidence
+
+                fb_text, parts = EvaluationIntelligenceService.build_five_part_feedback(
+                    language=lang_pref,
+                    what_was_correct=step_verdict.get("what_was_correct") or "Good structured attempt.",
+                    where_mistake_occurred=step_verdict.get("where_mistake_occurred") or "Intermediate step verification.",
+                    why_it_was_incorrect=step_verdict.get("why_it_was_incorrect") or "Each step must remain algebraically equal.",
+                    how_to_correct=step_verdict.get("how_to_correct") or f"Re-check your calculation toward {expected_answer}.",
+                    follow_up_question=f"Which arithmetic check fixes the step before arriving at {expected_answer}?",
+                )
+                eval_data = {
+                    **step_verdict,
+                    **parts,
+                    "step_by_step_solution": f"$${expected_answer}$$",
+                    "feedback": fb_text if not step_verdict["is_correct"] else (step_verdict.get("what_was_correct") or "సమాధానం సరిగ్గా ఉంది! (Correct!)"),
+                    "speech_text": clean_text_for_speech(step_verdict.get("first_error_step") or expected_answer)
+                    if not step_verdict["is_correct"]
+                    else "All intermediate steps and your final answer are correct!",
+                    "transfer_evidence": assess_transfer_answer_evidence(
+                        question_text=question_text,
+                        expected_answer=expected_answer,
+                        transcript=student_ans,
+                        is_correct=bool(step_verdict["is_correct"]),
+                        score=float(step_verdict["score"]),
+                        has_active_misconception=bool(step_verdict.get("misconception"))
+                        or bool(state.get("active_misconceptions")),
+                        difficulty=q_info.get("difficulty"),
+                        explicit_focus=q_info.get("assessment_focus"),
+                    ),
+                }
+                state["evaluation_result"] = eval_data
+                state["evaluation_diagnosis"] = {"diagnosis_category": eval_data.get("diagnosis_category")}
+                state["correctness"] = bool(eval_data["is_correct"])
+                state["score"] = float(eval_data["score"])
+                state["misconceptions"] = [eval_data["misconception"]] if eval_data.get("misconception") else []
+                status_icon = "✅ సరైన సమాధానం!" if eval_data["is_correct"] else "❌ దశల పరిశీలన (Step Check)"
+                visual_text = f"### 🎯 మూల్యాంకనం (Evaluation): {status_icon}\n\n{eval_data['feedback']}"
+                state["final_response"] = visual_text
+                state["visual_content"] = visual_text
+                state["speech_text"] = eval_data["speech_text"]
+                blocks = parse_markdown_to_blocks(visual_text)
+                state["structured_content"] = {
+                    "title": "Step-by-Step Evaluation",
+                    "blocks": [b.model_dump() for b in blocks],
+                }
+                record_agent_trace(
+                    state=state,
+                    agent_name="evaluation_agent",
+                    outcome="deterministic_step_verification",
+                    handoff_reason=eval_data.get("first_error_step") or "Verified multi-step mathematical reasoning",
+                )
+                return state
 
         # Check LLM budget BEFORE making an LLM call
         call_count = state.get("llm_call_count", 0)

@@ -243,6 +243,8 @@ def select_adaptive_teaching_strategy(
     strategy_stats: Optional[Dict[str, Dict[str, Any]]] = None,
     concept_id: Optional[str] = None,
     is_revision_due: bool = False,
+    stagnation_detected: bool = False,
+    student_confidence: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Evidence-driven, confidence-aware Teaching Strategy Selection (Phase H).
@@ -317,6 +319,7 @@ def select_adaptive_teaching_strategy(
     isolated_single_miss = (
         eval_incorrect
         and not confusion_detected
+        and not stagnation_detected
         and loop_count == 0
         and prev is not None
         and prev_attempts >= MIN_ESTABLISHED_FOR_ANTI_OVERREACTION
@@ -358,18 +361,30 @@ def select_adaptive_teaching_strategy(
             "trace": trace.to_dict(),
         }
 
+    overconfident_miss = (
+        str(student_confidence or "").strip().lower() == "overconfident"
+        and eval_incorrect
+    )
     struggle_signal = bool(
         confusion_detected
         or eval_incorrect
         or loop_count >= 1
         or repeated_misconception_count >= 2
         or prev_consec_fail >= 2
+        or stagnation_detected
+        or overconfident_miss
     )
 
     if struggle_signal:
         candidates = [s for s in proven_good if s != prev and s not in proven_bad]
         reverted_from: Optional[str] = None
-        if candidates:
+        if overconfident_miss and prev != "socratic_micro_check" and "socratic_micro_check" not in proven_bad:
+            next_strategy = "socratic_micro_check"
+            decision_type = "confidence_calibration_socratic"
+            ev_cnt = prev_attempts
+            conf_out = max(0.40, prev_conf)
+            reason = "Selected Socratic micro-check to gently surface assumptions when high confidence met an incorrect answer"
+        elif candidates:
             next_strategy = candidates[0]
             decision_type = "revert_to_verified_alternative" if prev_consec_fail >= 2 else "adapt_proven_alternative"
             reverted_from = prev if prev_consec_fail >= 2 else None

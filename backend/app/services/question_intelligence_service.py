@@ -42,6 +42,10 @@ from backend.app.db.models.question_intelligence import (
     VALID_QUESTION_FORMATS,
 )
 from backend.app.db.models.quiz import Quiz, QuizQuestion
+from backend.app.services.answer_verification_service import (
+    compare_quantities_with_units,
+    verify_multi_step_math_reasoning,
+)
 from backend.app.services.curriculum_intelligence_service import (
     BOARD_REGISTRY,
     CURRENT_ACADEMIC_YEAR,
@@ -878,7 +882,67 @@ class EvaluationIntelligenceService:
                 }
             return None  # Clean complete match can use normal fast path + structured parts
 
-        # 2. Numeric + unit & sign analysis (pure deterministic!)
+        # 1b. Multi-step arithmetic/reasoning check (must never auto-pass bad intermediate steps)
+        step_verdict = verify_multi_step_math_reasoning(
+            question_text=question_text,
+            expected_answer=exp_clean,
+            student_answer=ans_clean,
+        )
+        if step_verdict is not None:
+            fb_text, parts = cls.build_five_part_feedback(
+                language=language,
+                what_was_correct=step_verdict.get("what_was_correct") or "Good structured attempt.",
+                where_mistake_occurred=step_verdict.get("where_mistake_occurred") or "Intermediate calculation step.",
+                why_it_was_incorrect=step_verdict.get("why_it_was_incorrect") or "Intermediate equalities must stay mathematically balanced.",
+                how_to_correct=step_verdict.get("how_to_correct") or f"Verify each step leading to {exp_clean}.",
+                follow_up_question=f"What corrected intermediate value keeps the equation balanced in {topic_lbl}?",
+            )
+            return {
+                **step_verdict,
+                **parts,
+                "feedback": fb_text if not step_verdict["is_correct"] else (step_verdict.get("what_was_correct") or "Correct!"),
+                "speech_text": (
+                    "Check your intermediate calculation step carefully."
+                    if not step_verdict["is_correct"]
+                    else "Excellent multi-step solution!"
+                ),
+            }
+
+        # 2. Numeric + unit & sign analysis (pure deterministic with canonical SI units & conversions)
+        qty_cmp = compare_quantities_with_units(exp_clean, ans_clean)
+        if qty_cmp is not None:
+            if qty_cmp.get("equivalent"):
+                return {
+                    "is_correct": True,
+                    "score": 1.0,
+                    "diagnosis_category": "correct_complete",
+                    "misconception": None,
+                    "feedback": f"Correct! {exp_clean}.",
+                    "speech_text": "Correct answer!",
+                }
+            if qty_cmp.get("same_magnitude") and not qty_cmp.get("dimension_compatible", True):
+                eu = qty_cmp.get("expected_unit") or ""
+                su = qty_cmp.get("student_unit") or ""
+                unit_issue = f"missing unit '{eu}'" if not su else f"used unit '{su}' instead of '{eu}'"
+                fb_text, parts = cls.build_five_part_feedback(
+                    language=language,
+                    what_was_correct="Your numerical magnitude is completely accurate.",
+                    where_mistake_occurred=f"Measurement unit check ({unit_issue}).",
+                    why_it_was_incorrect=f"Physical quantities require standard units ({eu}) to avoid ambiguity.",
+                    how_to_correct=f"Keep your calculation and append the verified unit '{eu}' -> {exp_clean}.",
+                    follow_up_question=f"What physical quantity does the unit '{eu}' represent here?",
+                )
+                return {
+                    "is_correct": False,
+                    "score": 0.7,
+                    "diagnosis_category": "partially_correct",
+                    "misconception": f"Unit mismatch or omission ({unit_issue})",
+                    "first_error_step": f"Final unit ({unit_issue})",
+                    "feedback": fb_text,
+                    "speech_text": f"Your number is correct, just remember the unit {eu}.",
+                    **parts,
+                }
+
         m_exp = re.search(r"([+-]?\d+(?:\.\d+)?(?:/\d+)?)\s*([a-zA-Z]+(?:/[a-zA-Z]+(?:\^\d+)?)?(?:\^\d+)?)?", exp_clean)
         m_stu = re.search(r"([+-]?\d+(?:\.\d+)?(?:/\d+)?)\s*([a-zA-Z]+(?:/[a-zA-Z]+(?:\^\d+)?)?(?:\^\d+)?)?", ans_clean)
         if m_exp and m_stu:
